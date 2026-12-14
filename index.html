@@ -1209,6 +1209,15 @@ async function init() {
     state.currentCode = saved;
     state.currentNick = savedNick;
     state.myId = sessionStorage.getItem('cr8_id') || null;
+    // If the saved code was changed or removed by the mentor, send the student back to log in.
+    const { data: me, error: meErr } = await sb.rpc('trader_login', { p_code: saved });
+    if (!meErr && !me) {
+      sessionStorage.removeItem('cr8_code'); sessionStorage.removeItem('cr8_nick'); sessionStorage.removeItem('cr8_id');
+      state.currentCode = null; state.currentNick = null; state.myId = null;
+      renderLogin();
+      return;
+    }
+    if (me) { state.myId = me.public_id; state.currentNick = me.nickname; }
     await renderDashboard();
   } else {
     renderLogin();
