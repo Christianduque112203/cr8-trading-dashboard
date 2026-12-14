@@ -1208,6 +1208,7 @@ async function init() {
   if (saved) {
     state.currentCode = saved;
     state.currentNick = savedNick;
+    state.myId = sessionStorage.getItem('cr8_id') || null;
     await renderDashboard();
   } else {
     renderLogin();
@@ -1218,14 +1219,10 @@ async function loadLoginStats() {
   const el = document.getElementById('loginStats');
   if (!el) return;
   try {
-    const [{ data: traders }, { data: trades }] = await Promise.all([
-      sb.from('traders').select('code'),
-      sb.from('trades').select('trade_date')
-    ]);
-    const totalTraders = (traders || []).length;
-    const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const tradesThisWeek = (trades || []).filter(t => t.trade_date >= oneWeekAgo).length;
-    const totalTrades = (trades || []).length;
+    const { data: ps } = await sb.rpc('public_stats', {});
+    const totalTraders = (ps && ps.traders) || 0;
+    const tradesThisWeek = (ps && ps.trades_week) || 0;
+    const totalTrades = (ps && ps.trades) || 0;
     if (totalTraders === 0 && totalTrades === 0) { el.innerHTML = ''; return; }
     el.innerHTML = `
       <div class="login-stat"><div class="val">${totalTraders}</div><div class="lbl">TRADERS</div></div>
@@ -1432,7 +1429,7 @@ function renderLogin() {
     if (!code) { loginMsgEl.textContent = '> Enter your trader code.'; shakeInput(); return; }
     loginMsgEl.innerHTML = '> Verifying credentials<span class="cursor">_</span>';
 
-    const { data: existing, error: fetchErr } = await sb.from('traders').select('*').eq('code', code).maybeSingle();
+    const { data: existing, error: fetchErr } = await sb.rpc('trader_login', { p_code: code });
     if (fetchErr) { loginMsgEl.textContent = '> Connection error. Try again.'; shakeInput(); return; }
 
     if (!existing) {
@@ -1443,6 +1440,8 @@ function renderLogin() {
     loginMsgEl.innerHTML = '> Access granted. Loading dashboard<span class="cursor">_</span>';
     state.currentCode = code;
     state.currentNick = existing.nickname;
+    state.myId = existing.public_id;
+    sessionStorage.setItem('cr8_id', state.myId);
     sessionStorage.setItem('cr8_code', state.currentCode);
     sessionStorage.setItem('cr8_nick', state.currentNick);
     await renderDashboard();
@@ -1531,9 +1530,9 @@ async function renderAdminContent(tab) {
   if (tab === 'homework') {
     content.innerHTML = `<p class="muted" style="font-size:13px;">Loading…</p>`;
     const [{ data: traders }, { data: assignments }, { data: dones }] = await Promise.all([
-      sb.from('traders').select('*'),
-      sb.from('assignments').select('*').order('created_at', { ascending: false }),
-      sb.from('assignment_done').select('*')
+      sb.rpc('admin_traders', { p_admin_password: state.adminPass }),
+      sb.rpc('admin_assignments', { p_admin_password: state.adminPass }),
+      sb.rpc('admin_assignment_done', { p_admin_password: state.adminPass })
     ]);
     const traderList = traders || [];
     const doneCounts = {};
@@ -1655,11 +1654,12 @@ async function renderAdminContent(tab) {
         return clean.slice(0, length);
       }
 
+      const { data: allCodes } = await sb.rpc('admin_traders', { p_admin_password: state.adminPass });
+      const takenCodes = new Set((allCodes || []).map(t => t.code));
       let newCode, exists = true, attempts = 0;
       while (exists && attempts < 8) {
         newCode = 'CR8-' + generateRandomCode(15);
-        const { data: existing } = await sb.from('traders').select('code').eq('code', newCode).maybeSingle();
-        exists = !!existing;
+        exists = takenCodes.has(newCode);
         attempts++;
       }
 
@@ -1675,8 +1675,8 @@ async function renderAdminContent(tab) {
   content.innerHTML = `<p class="muted" style="font-size:13px;">Loading…</p>`;
 
   const [{ data: traders }, { data: trades }] = await Promise.all([
-    sb.from('traders').select('*').order('created_at', { ascending: true }),
-    sb.from('trades').select('*')
+    sb.rpc('admin_traders', { p_admin_password: state.adminPass }),
+    sb.rpc('admin_trades', { p_admin_password: state.adminPass })
   ]);
 
   if (!traders || traders.length === 0) {
@@ -1957,10 +1957,43 @@ function adminMetric(label, value, color) {
   </div>`;
 }
 
-async function fetchAllTrades() {
-  const { data, error } = await sb.from('trades').select('*').order('trade_date', { ascending: false });
+// --- Secure data access: the public key can no longer read tables directly. ---
+// Other traders appear under a public alias; your own rows are mapped back to your
+// code so every existing "=== state.currentCode" comparison keeps working.
+async function ensureMyId() {
+  if (state.myId || !state.currentCode) return;
+  const { data } = await sb.rpc('trader_login', { p_code: state.currentCode });
+  if (data && data.public_id) {
+    state.myId = data.public_id;
+    sessionStorage.setItem('cr8_id', state.myId);
+  }
+}
+function unaliasMe(rows, field) {
+  return (rows || []).map(r => (state.myId && r[field] === state.myId) ? { ...r, [field]: state.currentCode } : r);
+}
+async function fetchCommunityTraders() {
+  await ensureMyId();
+  const { data, error } = await sb.rpc('community_traders', {});
   if (error) { console.error(error); return []; }
-  return data;
+  return unaliasMe(data, 'code');
+}
+async function fetchCommunityTrades() {
+  await ensureMyId();
+  const { data, error } = await sb.rpc('community_trades', {});
+  if (error) { console.error(error); return null; }
+  return unaliasMe(data, 'trader_code');
+}
+
+async function fetchAllTrades() {
+  await ensureMyId();
+  const [community, mine] = await Promise.all([
+    sb.rpc('community_trades', {}),
+    state.currentCode ? sb.rpc('my_trades', { p_code: state.currentCode }) : Promise.resolve({ data: [] })
+  ]);
+  if (community.error) { console.error(community.error); return []; }
+  const others = (community.data || []).filter(t => t.trader_code !== state.myId);
+  return [...others, ...((mine && mine.data) || [])]
+    .sort((a, b) => String(b.trade_date).localeCompare(String(a.trade_date)));
 }
 
 function computeStats(trades, code) {
@@ -2232,8 +2265,8 @@ async function renderDashboard() {
   let assignmentBanner = '';
   try {
     const [{ data: assignments }, { data: dones }] = await Promise.all([
-      sb.from('assignments').select('*').order('created_at', { ascending: false }),
-      sb.from('assignment_done').select('*').eq('trader_code', state.currentCode)
+      sb.rpc('my_assignments', { p_code: state.currentCode }),
+      sb.rpc('my_assignment_done', { p_code: state.currentCode })
     ]);
     const mine = (assignments || []).filter(a => !a.target_code || a.target_code === state.currentCode);
     const doneIds = new Set((dones || []).map(d => d.assignment_id));
@@ -2303,7 +2336,7 @@ async function renderDashboard() {
   }
 
   const traderCodes = [...new Set(allTrades.map(t => t.trader_code))];
-  const { data: traderRows } = await sb.from('traders').select('*');
+  const traderRows = await fetchCommunityTraders();
   const traderMap = {};
   (traderRows || []).forEach(t => traderMap[t.code] = t.nickname);
 
@@ -2407,6 +2440,8 @@ async function renderDashboard() {
   document.getElementById('logoutBtn').onclick = () => {
     sessionStorage.removeItem('cr8_code');
     sessionStorage.removeItem('cr8_nick');
+    sessionStorage.removeItem('cr8_id');
+    state.myId = null;
     state.currentCode = null;
     stopLiveTicker();
     stopStatusBar();
@@ -2516,7 +2551,7 @@ function metricCard(label, value, color, standout) {
 async function renderProfile(container) {
   container.innerHTML = `<div class="fade-in"><p class="muted">Loading your profile…</p></div>`;
 
-  const { data: trader } = await sb.from('traders').select('*').eq('code', state.currentCode).maybeSingle();
+  const { data: trader } = await sb.rpc('trader_login', { p_code: state.currentCode });
   const currentCapital = trader && trader.starting_capital != null ? trader.starting_capital : 0;
   const allTrades = await fetchAllTrades();
   const myTrades = allTrades.filter(t => t.trader_code === state.currentCode);
@@ -2623,7 +2658,7 @@ async function renderWatchlist(container) {
 
   let items = [];
   try {
-    const { data } = await sb.from('watchlist').select('*').eq('trader_code', state.currentCode).order('created_at', { ascending: false });
+    const { data } = await sb.rpc('my_watchlist', { p_code: state.currentCode });
     items = data || [];
   } catch (e) { /* table may not exist yet */ }
 
@@ -2938,7 +2973,8 @@ function renderLogForm(container) {
     let screenshotUrl = null;
     if (state.imgFile) {
       const fileExt = state.imgFile.name.split('.').pop();
-      const filePath = `${state.currentCode}/${Date.now()}.${fileExt}`;
+      await ensureMyId();
+      const filePath = `${state.myId || 'u'}/${Date.now()}.${fileExt}`;
       const { error: uploadErr } = await sb.storage.from('trade-screenshots').upload(filePath, state.imgFile);
       if (uploadErr) { msg.textContent = 'Could not upload screenshot. Trade not saved.'; return; }
       const { data: urlData } = sb.storage.from('trade-screenshots').getPublicUrl(filePath);
@@ -2967,7 +3003,7 @@ function renderLogForm(container) {
       q_exit: state.qExit != null ? state.qExit : null
     };
 
-    const { error: insertErr } = await sb.from('trades').insert(payload);
+    const { error: insertErr } = await sb.rpc('add_trade', { p_code: state.currentCode, p_trade: payload });
     if (insertErr) { msg.textContent = 'Could not save trade. Try again.'; console.error(insertErr); return; }
 
     if (payload.result === 'win') playWinChime();
@@ -4363,10 +4399,8 @@ async function refreshLiveTicker() {
   }
 
   try {
-    const [{ data: recentTrades }, { data: traders }] = await Promise.all([
-      sb.from('trades').select('*').order('created_at', { ascending: false }),
-      sb.from('traders').select('*')
-    ]);
+    const [recentRaw, traders] = await Promise.all([fetchCommunityTrades(), fetchCommunityTraders()]);
+    const recentTrades = (recentRaw || []).slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
 
     const traderMap = {};
     (traders || []).forEach(t => traderMap[t.code] = t.nickname);
@@ -4933,10 +4967,7 @@ let _classPulseInterval = null;
 async function fetchClassPulse() {
   try {
     const today = new Date().toISOString().slice(0, 10);
-    const [{ data: trades }, { data: traders }] = await Promise.all([
-      sb.from('trades').select('trade_date, result, instrument, emotional, trader_code'),
-      sb.from('traders').select('code, nickname, starting_capital')
-    ]);
+    const [trades, traders] = await Promise.all([fetchCommunityTrades(), fetchCommunityTraders()]);
     if (!trades) return;
 
     const totalCapital = (traders || []).reduce((a, t) => a + (Number(t.starting_capital) || 0), 0);
