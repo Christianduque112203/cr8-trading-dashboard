@@ -163,7 +163,7 @@ function createLiteClient(url, anonKey) {
 const sb = createLiteClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 
-let state = { currentCode: null, currentNick: null, myId: null, capital: 0, tab: 'today', range: 'all', chart: 'equity', sub: 'rank', sortBy: 'score', imgFile: null, adminPass: null, mine: [], all: [], traders: [], tasks: [], watch: [], news: [], doneIds: new Set() };
+let state = { currentCode: null, currentNick: null, myId: null, capital: 0, tab: 'today', range: 'all', chart: 'equity', sub: 'rank', sortBy: 'score', imgFile: null, adminPass: null, mine: [], class: null, tasks: [], watch: [], news: [], doneIds: new Set() };
 
 // Choices that belong to this device, not to the account
 const PREF_DEFAULTS = { symbols: ['bitcoin', 'ethereum', 'solana'], sound: true, range: 'all', week: 0, closed: {} };
@@ -222,22 +222,10 @@ async function ensureMyId() {
   }
 }
 
-function unaliasMe(rows, field) {
-  return (rows || []).map(r => (state.myId && r[field] === state.myId) ? { ...r, [field]: state.currentCode } : r);
-}
-
-async function fetchCommunityTraders() {
-  await ensureMyId();
-  const { data, error } = await sb.rpc('community_traders', {});
-  if (error) { console.error(error); return []; }
-  return unaliasMe(data, 'code');
-}
-
-async function fetchCommunityTrades() {
-  await ensureMyId();
-  const { data, error } = await sb.rpc('community_trades', {});
-  if (error) { console.error(error); return null; }
-  return unaliasMe(data, 'trader_code');
+// The class, already summed up by the database: no codes, ids, balances or trade details of other students.
+async function fetchClass() {
+  const { data, error } = await sb.rpc('class_summary', { p_code: state.currentCode, p_today: localISODate() });
+  return error ? null : data;
 }
 
 // Short sounds made in the browser, no audio files
@@ -497,43 +485,10 @@ function formatPrice(p) {
   return p >= 0.01 ? p.toFixed(4) : String(Number(p.toPrecision(3)).toFixed(8)).replace(/0+$/, '');
 }
 
-let _classPulse = null;
-let _classPulseInterval = null;
-async function fetchClassPulse() {
-  try {
-    const today = localISODate();
-    const [trades, traders] = await Promise.all([fetchCommunityTrades(), fetchCommunityTraders()]);
-    if (!trades) return;
-
-    const totalCapital = (traders || []).reduce((a, t) => a + (Number(t.starting_capital) || 0), 0);
-    const capitalContributors = (traders || []).filter(t => Number(t.starting_capital) > 0).length;
-
-    const todayTrades = trades.filter(t => t.trade_date === today);
-    const totalToday = todayTrades.length;
-    const winsToday = todayTrades.filter(t => t.result === 'win').length;
-    const avgWinRate = totalToday ? Math.round((winsToday / totalToday) * 100) : null;
-    const disciplinedToday = todayTrades.filter(t => !t.emotional).length;
-    const avgDiscipline = totalToday ? Math.round((disciplinedToday / totalToday) * 100) : null;
-
-    // Most-traded instrument today
-    const instrumentCounts = {};
-    todayTrades.forEach(t => {
-      if (t.instrument) {
-        const key = t.instrument.toUpperCase();
-        instrumentCounts[key] = (instrumentCounts[key] || 0) + 1;
-      }
-    });
-    const topInstrumentEntry = Object.entries(instrumentCounts).sort((a, b) => b[1] - a[1])[0];
-    const topInstrument = topInstrumentEntry ? { name: topInstrumentEntry[0], count: topInstrumentEntry[1] } : null;
-
-    // Top score uses the same discipline and risk formula as the leaderboard
-    const nickOf = {};
-    (traders || []).forEach(tr => nickOf[tr.code] = tr.nickname);
-    const topPerformer = [...new Set(trades.map(t => t.trader_code))].map(code => ({ code, nickname: nickOf[code] || 'A trader', ...Calc.rankScore(trades.filter(t => t.trader_code === code)) }))
-      .filter(r => r.total >= Calc.MIN_RANKED_TRADES).map(r => ({ ...r, blend: r.score })).sort((a, b) => b.blend - a.blend)[0] || null;
-
-    _classPulse = { totalToday, avgWinRate, avgDiscipline, topInstrument, topPerformer, totalCapital, capitalContributors };
-    renderMarketViews();
-  } catch (e) { /* fail silently, non-critical */ }
+let _classInterval = null;
+async function refreshClass() {
+  if (!state.currentCode) return;
+  const c = await fetchClass();
+  if (c) { state.class = c; renderMarketViews(); }   // on failure the last good numbers stay
 }
 

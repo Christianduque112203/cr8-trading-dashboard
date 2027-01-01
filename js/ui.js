@@ -13,8 +13,8 @@ const TIERS = [
   { name: 'Fund Manager', minTrades: 140, minScore: 88 },
   { name: 'Legacy', minTrades: 200, minScore: 92 }
 ];
-function computeTier(trades, code) {
-  const s = computeScore(trades, code);
+const computeTier = (trades, code) => tierOf(computeScore(trades, code));
+function tierOf(s) {
   let currentIndex = 0;
   TIERS.forEach((tier, i) => { if (s.total >= tier.minTrades && s.score >= tier.minScore) currentIndex = i; });
   return { ...TIERS[currentIndex], currentIndex, total: s.total, score: s.score, next: TIERS[currentIndex + 1] || null };
@@ -264,7 +264,7 @@ const CONTACTS = `<p class="soft">Telegram: <a href="https://t.me/CR8TORCRYPTO" 
 const RISK_LINE = '<p class="disc">Trading involves risk. Past performance does not guarantee future results.</p>';
 
 // ===================== Login =====================
-function stopLive() { [_marketInterval, _cryptoInterval, _fearGreedInterval, _marketPulseInterval, _classPulseInterval].forEach(i => i && clearInterval(i)); _marketInterval = _cryptoInterval = _fearGreedInterval = _marketPulseInterval = _classPulseInterval = null; }
+function stopLive() { [_marketInterval, _cryptoInterval, _fearGreedInterval, _marketPulseInterval, _classInterval].forEach(i => i && clearInterval(i)); _marketInterval = _cryptoInterval = _fearGreedInterval = _marketPulseInterval = _classInterval = null; }
 function gate(html) { stopLive(); document.querySelectorAll('dialog').forEach(d => d.remove()); app.innerHTML = `<div class="gate"><div class="art" role="img" aria-label="CR8 Trading. Create. Refine. Elevate."></div><div class="in">${html}</div></div>`; scrollTo(0, 0); }
 
 function renderLogin() {
@@ -327,17 +327,15 @@ const PAGE_NAME = Object.fromEntries(GROUPS.flatMap(g => g[2]));
 async function loadDesk() {
   await ensureMyId();
   const quiet = p => p.catch(() => ({ data: null })), me = { p_code: state.currentCode };
-  const [community, mine, traders, tasks, dones, ann, watch] = await Promise.all([
-    sb.rpc('community_trades', {}), sb.rpc('my_trades', me), sb.rpc('community_traders', {}),
+  const [cls, mine, tasks, dones, ann, watch] = await Promise.all([
+    quiet(fetchClass().then(data => ({ data }))), sb.rpc('my_trades', me),
     quiet(sb.rpc('my_assignments', me)), quiet(sb.rpc('my_assignment_done', me)),
     quiet((async () => sb.from('announcements').select('*').order('created_at', { ascending: false }))()),
     quiet(sb.rpc('my_watchlist', me))
   ]);
   state.loadErr = !!(mine && mine.error);
   state.mine = ((mine && mine.data) || []).map(t => ({ ...t, trader_code: state.currentCode })).sort((a, b) => byTime(b, a));
-  const others = ((community && community.data) || []).filter(t => t.trader_code !== state.myId);
-  state.all = [...others, ...state.mine];
-  state.traders = unaliasMe((traders && traders.data) || [], 'code');
+  state.class = cls.data || state.class;
   state.watch = watch.data || [];
   state.doneIds = new Set((dones.data || []).map(d => d.assignment_id));
   state.tasks = (tasks.data || [])
@@ -351,10 +349,10 @@ async function renderDashboard() {
   if (!document.querySelector('.desk')) app.innerHTML = '<p class="soft" style="padding:40px 20px;text-align:center">Opening your journal…</p>';
   await loadDesk();
   if (!state.currentCode) return;
-  const tier = computeTier(state.all, state.currentCode);
+  const tier = computeTier(state.mine, state.currentCode);
   // v2 keys: scoring changed, so the first visit sets a new baseline instead of a false "rank up"
   const tierKey = 'cr8_tier_v2_' + (state.myId || ''), badgeKey = 'cr8_badges_v2_' + (state.myId || '');
-  const last = localStorage.getItem(tierKey), badges = computeBadges(state.all, state.currentCode).filter(b => b.unlocked);
+  const last = localStorage.getItem(tierKey), badges = computeBadges(state.mine, state.currentCode).filter(b => b.unlocked);
   const seen = JSON.parse(localStorage.getItem(badgeKey) || 'null');
   localStorage.setItem(tierKey, String(tier.currentIndex)); localStorage.setItem(badgeKey, JSON.stringify(badges.map(b => b.id)));
   renderShell();
@@ -364,7 +362,7 @@ async function renderDashboard() {
 
 function go(tab, sub) { state.tab = tab; if (sub) state.sub = sub; renderShell(); scrollTo(0, 0); }
 function logOut() {
-  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.all = []; state.watch = []; state.capital = 0;
+  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = null; state.watch = []; state.capital = 0;
   renderLogin();
 }
 
@@ -381,7 +379,7 @@ function renderShell() {
       <img class="logo" src="cr8-logo.png" alt="CR8 Trading" />
       <button class="btn-gold btn-cut" data-go="log">${ic('plus')}Log a trade</button>
       <nav aria-label="Main">${GROUPS.map(group).join('')}</nav>
-      <div class="ft"><div class="me"><div class="ava">${esc(getInitials(state.currentNick))}</div><div>${esc(state.currentNick)}<div class="small muted">${computeTier(state.all, state.currentCode).name}</div></div><button class="btn-icon btn-plain" id="logoutBtn" aria-label="Log out" title="Log out">${ic('out')}</button></div></div>
+      <div class="ft"><div class="me"><div class="ava">${esc(getInitials(state.currentNick))}</div><div>${esc(state.currentNick)}<div class="small muted">${computeTier(state.mine, state.currentCode).name}</div></div><button class="btn-icon btn-plain" id="logoutBtn" aria-label="Log out" title="Log out">${ic('out')}</button></div></div>
     </aside>
     <header class="top"><img class="logo" src="cr8-mark.png" alt="CR8 Trading" /><div class="who"><span class="small soft">${esc(state.currentNick)}</span><button class="ava" data-go="profile" aria-label="Your profile">${esc(getInitials(state.currentNick))}</button></div></header>
     <div class="strip" id="strip" role="region" aria-label="Markets" tabindex="0"></div>
@@ -403,6 +401,6 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-go]'
 
 function openMore() {
   const shown = new Set(['today', 'mine', 'watch', 'perf']);
-  const d = openDialog(dlgHead(esc(state.currentNick), computeTier(state.all, state.currentCode).name) + `<div class="db more">${GROUPS.map(([, l, items]) => { const list = items.filter(i => !shown.has(i[0])); return list.length ? `<h3>${l}</h3><div class="grid2">${list.map(([id, n]) => `<button data-go="${id}">${ic(id)}<span>${n}</span></button>`).join('')}</div>` : ''; }).join('')}<div class="between mt14">${SOCIAL}<button id="moreOut">${ic('out', 's')}Log out</button></div></div>`, { width: 460 });
+  const d = openDialog(dlgHead(esc(state.currentNick), computeTier(state.mine, state.currentCode).name) + `<div class="db more">${GROUPS.map(([, l, items]) => { const list = items.filter(i => !shown.has(i[0])); return list.length ? `<h3>${l}</h3><div class="grid2">${list.map(([id, n]) => `<button data-go="${id}">${ic(id)}<span>${n}</span></button>`).join('')}</div>` : ''; }).join('')}<div class="between mt14">${SOCIAL}<button id="moreOut">${ic('out', 's')}Log out</button></div></div>`, { width: 460 });
   d.$('#moreOut').onclick = () => { d.close(); logOut(); };
 }

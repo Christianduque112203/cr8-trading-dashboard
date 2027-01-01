@@ -102,9 +102,13 @@
 
   // ---- Rank score, used by ranks and the leaderboard: 60% rules followed, 40% losses kept at the limit or less ----
   function rankScore(trades) {
-    const total = trades.length; if (!total) return { total: 0, discipline: 0, risk: 0, score: 0 };
-    const losses = trades.filter(t => t.result === 'loss'), kept = losses.filter(t => Math.abs(pnlOf(t)) <= RISK_LIMIT_PCT).length;
-    const discipline = trades.filter(t => !t.emotional).length / total * 100, risk = losses.length ? kept / losses.length * 100 : 100;
+    const losses = trades.filter(t => t.result === 'loss');
+    return rankFromCounts({ total: trades.length, clean: trades.filter(t => !t.emotional).length, losses: losses.length, kept: losses.filter(t => Math.abs(pnlOf(t)) <= RISK_LIMIT_PCT).length });
+  }
+  // The same score from counts alone. The database sends only these four numbers for other students.
+  function rankFromCounts({ total, clean, losses, kept }) {
+    if (!total) return { total: 0, discipline: 0, risk: 0, score: 0 };
+    const discipline = clean / total * 100, risk = losses ? kept / losses * 100 : 100;
     return { total, discipline: Math.round(discipline), risk: Math.round(risk), score: Math.round(discipline * 0.6 + risk * 0.4) };
   }
 
@@ -122,6 +126,6 @@
     return { net, lost, n, loss: level(lost, Number(plan.maxLoss)), count: !(plan.maxTrades > 0) ? null : n > plan.maxTrades ? 'over' : n === Number(plan.maxTrades) ? 'near' : 'ok' };
   }
 
-  const api = { RISK_LIMIT_PCT, MIN_RANKED_TRADES, WEIGHTS, pnlOf, round, byTime, sum, mean, brokeRules, compound, curve, stats, streaks, isoOf, inRange, groupBy, byDay, byMonth, rewardRatio, journalCompletion, execution, watchCompliance, executionScore, gradeOf, rankScore, positionSize, dayRisk };
+  const api = { RISK_LIMIT_PCT, MIN_RANKED_TRADES, WEIGHTS, pnlOf, round, byTime, sum, mean, brokeRules, compound, curve, stats, streaks, isoOf, inRange, groupBy, byDay, byMonth, rewardRatio, journalCompletion, execution, watchCompliance, executionScore, gradeOf, rankScore, rankFromCounts, positionSize, dayRisk };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);

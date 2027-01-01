@@ -7,7 +7,7 @@ function renderAdmin() {
     const pass = document.getElementById('gatePass').value, msg = document.getElementById('gateMsg'), b = document.getElementById('gateBtn');
     if (!pass) { msg.textContent = 'Enter the admin password.'; return; }
     b.disabled = true; const { data, error } = await sb.rpc('verify_admin_password', { p_admin_password: pass }); b.disabled = false;
-    if (error) { msg.textContent = 'No connection right now. Check your internet and try again.'; return; }
+    if (error) { msg.textContent = error.status === 429 ? 'Too many wrong tries. Wait 15 minutes, then try again.' : 'No connection right now. Check your internet and try again.'; return; }
     if (data !== true) { msg.textContent = 'That password is not right.'; return; }
     state.adminPass = pass; state.adminTab = 'overview'; renderAdminPanel(); // the password stays in memory only
   };
