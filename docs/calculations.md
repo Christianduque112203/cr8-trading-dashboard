@@ -42,3 +42,21 @@ A single trade's grade uses the first four parts. A is 85 and up, B 70, C 55, D 
 `risk in money = balance x risk %`, `units = risk in money / distance to the stop`, `lots = units / contract size`.
 Contract sizes: forex 100,000, gold 100 ounces, crypto and stocks 1. Prices must be quoted in the account currency,
 so pairs such as USD/JPY are not supported yet.
+
+## Phase 2
+
+**R-multiple.** 1R is the distance from the entry to the first stop loss. Long: (exit − entry) / (entry − stop). Short: the same with the signs turned round. Fees are not in this number. When prices are missing but the planned risk is there, R = account change % / planned risk %, which does include fees, and the screen says so. With neither, no R is shown.
+
+**Account change** is typed by the student after fees, so commission and swap are recorded but never subtracted a second time.
+
+**Position size.** Loss on one lot = stop distance × units in one lot × rate. Rate is what 1 unit of the quote currency is worth in the account currency. Size = money at risk / loss on one lot, rounded down to 0.01 lot (0.0001 coin), so the chosen risk is never exceeded. Below the smallest size, no size is given.
+- Forex: 100,000 units. Gold: 100 ounces. Silver: 5,000 ounces. Crypto: 1 coin.
+- Indices and oil: contracts differ by broker. The page starts from 1 (indices) or 1,000 (oil) and asks the student to check it.
+- Rate: 1 when the quote currency is the account currency; 1 / entry when the base currency is; otherwise the European Central Bank reference rate, which the student can change.
+- An instrument that is not recognised gets no size.
+
+**Risk center.** Lost today and this week = compounded result of those trades, when negative. Open risk = the planned risk % of every open position added up. "If every stop is hit" = today's loss + open risk. Warnings start at 80% of a limit. A limit in today's briefing replaces the standing daily limit for that day.
+
+**Trades outside your rules** uses only recorded trades. A loss counts as too big when it is more than 1.1 times the limit per trade, to leave room for slippage and fees.
+
+**Archived trades** leave the journal list but still count in every statistic, the calendar and the rank. Otherwise losses could be hidden.

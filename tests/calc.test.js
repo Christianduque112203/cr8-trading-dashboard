@@ -59,3 +59,57 @@ test('daily limits', () => {
   const d = [T('2026-01-01', -1), T('2026-01-01', -1.5)]; near(C.dayRisk(d, {}).lost, 2.485); // 0.99 * 0.985 = 0.97515
   assert.equal(C.dayRisk(d, { maxLoss: 3 }).loss, 'near'); assert.equal(C.dayRisk(d, { maxLoss: 2 }).loss, 'over'); assert.equal(C.dayRisk(d, { maxLoss: 5, maxTrades: 1 }).count, 'over'); assert.equal(C.dayRisk(d, {}).loss, null);
 });
+
+// ---- Phase 2 ----
+test('rank score from counts equals the score from trades', () => {
+  const l = [T('2026-01-01', 1), T('2026-01-02', -1, { emotional: true }), T('2026-01-03', -3), T('2026-01-04', 2)];
+  assert.deepEqual(C.rankFromCounts({ total: 4, clean: 3, losses: 2, kept: 1 }), C.rankScore(l)); assert.equal(C.rankScore(l).score, 65); // 75*.6 + 50*.4
+});
+test('R from prices, long and short', () => {
+  near(C.rMultiple({ direction: 'long', entry_price: 100, stop_loss: 95, exit_price: 110 }).r, 2);      // +10 on a risk of 5
+  near(C.rMultiple({ direction: 'short', entry_price: 100, stop_loss: 104, exit_price: 106 }).r, -1.5); // -6 on a risk of 4
+  near(C.plannedR({ direction: 'short', entry_price: 1.1, stop_loss: 1.11, take_profit: 1.07 }), 3, 1e-6);
+});
+test('R falls back to the % risked, and is never made up', () => {
+  const r = C.rMultiple({ pnl_pct: -1.1, risk_pct: 1 }); near(r.r, -1.1); assert.equal(r.from, 'percent');
+  assert.equal(C.rMultiple({ pnl_pct: 3 }), null); assert.equal(C.rMultiple({ pnl_pct: 3, direction: 'long', entry_price: 100, stop_loss: 105, exit_price: 110 }), null);
+});
+test('a stop on the wrong side is caught', () => {
+  assert.equal(C.priceProblem({ direction: 'long', entry_price: 100, stop_loss: 101 }).field, 'stop_loss'); assert.equal(C.priceProblem({ direction: 'short', entry_price: 100, take_profit: 101 }).field, 'take_profit');
+  assert.equal(C.priceProblem({ direction: 'long', entry_price: 100, stop_loss: 99, take_profit: 102 }), null);
+});
+test('instruments are recognised, and unknown ones are not guessed', () => {
+  assert.equal(C.instrument('usd/jpy').pip, 0.01); assert.equal(C.instrument('EURUSD').contract, 100000); assert.equal(C.instrument('XAU/USD').contract, 100); assert.equal(C.instrument('XAGUSD').contract, 5000);
+  assert.equal(C.instrument('BTC/USDT').type, 'crypto'); assert.equal(C.instrument('NAS100').check, true); assert.equal(C.instrument('GER40').quote, 'EUR'); assert.equal(C.instrument('ABC'), null); assert.equal(C.instrument(''), null);
+});
+test('size: EUR/USD, $10,000, 1%, 50 pips', () => { // $100 / (0.0050 x 100,000) = 0.20 lots, $10 a pip per lot
+  const r = C.positionSize({ balance: 10000, riskPct: 1, entry: 1.1, stop: 1.095, target: 1.11, contract: 100000, pip: 0.0001, step: 0.01, leverage: 100 });
+  near(r.lots, 0.2); near(r.risk, 100, 1e-6); near(r.pips, 50, 1e-6); near(r.pipValue, 10); near(r.profit, 200, 1e-6); near(r.rr, 2, 1e-6); near(r.margin, 220, 1e-6); // 20,000 x 1.10 / 100
+});
+test('size: USD/JPY for a dollar account', () => { // 150.00 to 149.50, rate 1/150. One lot loses 0.5 x 100,000 / 150 = $333.33; $100 buys 0.3, rounded down to 0.30
+  const r = C.positionSize({ balance: 10000, riskPct: 1, entry: 150, stop: 149.5, contract: 100000, rate: 1 / 150, step: 0.01, pip: 0.01 }); near(r.lots, 0.3); near(r.pipValue, 6.6666667, 1e-6);
+});
+test('size: EUR/GBP for a dollar account needs the GBP rate', () => { // 0.0040 x 100,000 x 1.25 = $500 a lot; $50 is 0.10
+  near(C.positionSize({ balance: 5000, riskPct: 1, entry: 0.86, stop: 0.856, contract: 100000, rate: 1.25, step: 0.01 }).lots, 0.1);
+});
+test('size: gold, index and crypto', () => {
+  near(C.positionSize({ balance: 5000, riskPct: 1, entry: 2650, stop: 2640, contract: 100, step: 0.01 }).lots, 0.05);      // $50 / (10 x 100)
+  near(C.positionSize({ balance: 10000, riskPct: 1, entry: 20000, stop: 19950, contract: 1, step: 0.01 }).lots, 2);        // $100 / 50 points
+  near(C.positionSize({ balance: 1000, riskPct: 2, entry: 50000, stop: 49000, contract: 1, step: 0.0001 }).units, 0.02);   // $20 / $1,000
+});
+test('size is rounded down, never up', () => { const r = C.positionSize({ balance: 1000, riskPct: 1, entry: 2650, stop: 2643, contract: 100, step: 0.01 }); near(r.lots, 0.01); near(r.risk, 7); }); // 0.0142 raw
+test('size too small for the smallest lot is 0', () => { const r = C.positionSize({ balance: 100, riskPct: 1, entry: 2650, stop: 2640, contract: 100, step: 0.01 }); assert.equal(r.lots, 0); near(r.smallest, 10); });
+test('a target on the losing side gives no profit', () => assert.equal(C.positionSize({ balance: 1000, riskPct: 1, entry: 100, stop: 95, target: 90 }).wrongTarget, true));
+test('risk state: day, week, drawdown and open risk', () => {
+  const l = [T('2026-12-28', -2), T('2027-01-01', -1), T('2027-01-02', -1), T('2027-01-02', -1, { trade_time: '12:00' })]; // 28 Dec is a Monday, 2 Jan a Saturday
+  const s = C.riskState(l, [{ risk_pct: 1 }, { risk_pct: '0.5' }], { daily_loss: 2, weekly_loss: 5, max_drawdown: 20, max_open_risk: 1.5, max_trades: 2 }, '2027-01-02', 1);
+  near(s.day.used, 1.99); assert.equal(s.day.level, 'near'); near(s.week.used, 4.910698, 1e-5); assert.equal(s.week.level, 'near'); // 1 - .98*.99^3
+  assert.equal(s.drawdown.level, 'ok'); assert.equal(s.open.level, 'over'); assert.equal(s.trades.level, 'near'); near(s.worst, 3.49); assert.equal(s.weekFrom, '2026-12-28');
+});
+test('no rules, no levels', () => { const s = C.riskState([T('2027-01-02', -5)], [], null, '2027-01-02'); assert.equal(s.day.level, null); assert.equal(s.trades.max, null); assert.deepEqual(C.ruleBreaks([T('2027-01-02', -5)], null), []); });
+test('rule breaks are found on the right trades', () => {
+  const l = [T('2027-01-01', -2, { id: 1, trade_time: '09:00', risk_pct: 2 }), T('2027-01-01', -1, { id: 2, trade_time: '10:00' }), T('2027-01-01', 1, { id: 3, trade_time: '11:00', risk_reward: '1:1' }), T('2027-01-02', 1, { id: 4, risk_reward: '1:3' })];
+  const b = C.ruleBreaks(l, { risk_per_trade: 1, daily_loss: 2.5, min_rr: 2, max_trades: 5 }).map(x => x.kind + x.t.id).sort();
+  assert.deepEqual(b, ['day3', 'rr3', 'size1']); // down 2% then 2.98%, so only trade 3 came after the limit
+  assert.deepEqual(C.ruleBreaks(l, { max_trades: 2 }).map(x => x.t.id), [3]);
+});

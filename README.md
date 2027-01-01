@@ -6,4 +6,6 @@ Trading journal and performance platform for CR8 students. Plain HTML, CSS and J
 - `docs/calculations.md` what each number means
 - `api/keepalive.js` daily call that stops the free database from pausing
 
-Test the calculations: `node --test tests/`
+- `db/` the database changes, in the order they were applied
+
+Test the calculations: `node --test tests/calc.test.js`

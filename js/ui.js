@@ -22,6 +22,7 @@ function tierOf(s) {
 
 const r1 = n => Calc.round(n, 1), r2 = n => Calc.round(n, 2);
 const pct = n => { const v = r2(n); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v) + '%'; };
+const rText = r => { const v = r2(r); return (v > 0 ? '+' : v < 0 ? '\u2212' : '') + Math.abs(v) + 'R'; };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const wl = n => n > 0 ? 'up' : n < 0 ? 'down' : 'soft';
 const usd = (n, d) => (n < 0 ? '\u2212' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: d == null ? 2 : d, maximumFractionDigits: d == null ? 2 : d });
@@ -119,6 +120,7 @@ const ICONS = {
   moon: '<path d="M15.500 12.500A6.500 6.500 0 018 4.300 6.500 6.500 0 1015.500 12.500z"/>',
   brief: '<path d="M3 4h14v12H3zM6 8h5M6 11h8M14 7v2"/>', econ: '<path d="M3 5h14v12H3zM3 9h14M7 3v4M13 3v4M6.500 13h2M11 13h3"/>',
   tv: '<path d="M4 3v3M4 12v3M2.500 6h3v6h-3zM10 5v2M10 13v3M8.500 7h3v6h-3zM16 3v2M16 11v3M14.500 5h3v6h-3z"/>', perf: '<path d="M3 3v14h14M6 13l3-4 3 2 5-6"/>', risk: '<path d="M10 3l8 14H2zM10 8v4M10 14.500v.5"/>',
+  rmc: '<path d="M10 2.500l6.500 2V10c0 4-3 6-6.500 7.500C6.500 16 3.500 14 3.500 10V4.500zM10 6.500v4M10 13v.5"/>', edit: '<path d="M4 13.500V16h2.500L16 6.500 13.500 4zM11.500 6l2.500 2.500"/>', box: '<path d="M3 4h14v4H3zM4.500 8v8h11V8M8 11h4"/>',
   strat: '<path d="M3 10h4l3-5 3 10 2-5h2"/>', behav: '<path d="M7 17v-3H5v-3l-1.500-1L5 7c0-3 2-4.500 5-4.500S16 5 16 8c0 2.500-1.500 4-2.500 5v4"/>', score: '<path d="M10 3a7 7 0 107 7M10 3v7l5-3"/>', news: '<path d="M3 8v4h3l8 4V4L6 8zM17 8v4"/>',
   settings: '<path d="M3 6h8M15 6h2M3 14h2M9 14h8M11 4h4v4h-4zM5 12h4v4H5z"/>', down: '<path d="M5 8l5 5 5-5"/>', skip: '<path d="M4 10h12"/>', link2: '<path d="M8 4h8v8M16 4L6 14"/>',
   bell: '<path d="M3 8v4h3l8 4V4L6 8zM17 8v4"/>',
@@ -316,8 +318,8 @@ function renderTerms() {
 // ===================== Page frame =====================
 const GROUPS = [
   ['command', 'Command', [['today', 'Today'], ['brief', 'Daily briefing'], ['econ', 'Economic calendar']]],
-  ['execution', 'Execution', [['mine', 'Trade journal'], ['watch', 'Watchlist'], ['tv', 'Charts'], ['calc', 'Position calculator']]],
-  ['intelligence', 'Intelligence', [['perf', 'Performance'], ['risk', 'Risk'], ['strat', 'Strategy'], ['behav', 'Behavior']]],
+  ['execution', 'Execution', [['mine', 'Trade journal'], ['watch', 'Watchlist'], ['rmc', 'Risk center'], ['calc', 'Position calculator'], ['tv', 'Charts']]],
+  ['intelligence', 'Intelligence', [['perf', 'Performance'], ['risk', 'Risk analytics'], ['strat', 'Strategy'], ['behav', 'Behavior']]],
   ['development', 'Development', [['progress', 'Progress'], ['score', 'Execution score'], ['board', 'Leaderboard']]],
   ['resources', 'Resources', [['market', 'Market overview'], ['news', 'Announcements']]],
   ['account', 'Account', [['profile', 'Profile'], ['settings', 'Settings']]]
@@ -327,15 +329,18 @@ const PAGE_NAME = Object.fromEntries(GROUPS.flatMap(g => g[2]));
 async function loadDesk() {
   await ensureMyId();
   const quiet = p => p.catch(() => ({ data: null })), me = { p_code: state.currentCode };
-  const [cls, mine, tasks, dones, ann, watch] = await Promise.all([
+  const [cls, mine, tasks, dones, ann, watch, desk] = await Promise.all([
     quiet(fetchClass().then(data => ({ data }))), sb.rpc('my_trades', me),
     quiet(sb.rpc('my_assignments', me)), quiet(sb.rpc('my_assignment_done', me)),
     quiet((async () => sb.from('announcements').select('*').order('created_at', { ascending: false }))()),
-    quiet(sb.rpc('my_watchlist', me))
+    quiet(sb.rpc('my_watchlist', me)), quiet(sb.rpc('my_desk', me))
   ]);
   state.loadErr = !!(mine && mine.error);
   state.mine = ((mine && mine.data) || []).map(t => ({ ...t, trader_code: state.currentCode })).sort((a, b) => byTime(b, a));
   state.class = cls.data || state.class;
+  state.deskOk = !!desk.data;
+  if (desk.data) { state.rules = desk.data.rules; state.open = desk.data.positions; state.plans = desk.data.plans; }
+  loadPlanPatches(); pushPlans();
   state.watch = watch.data || [];
   state.doneIds = new Set((dones.data || []).map(d => d.assignment_id));
   state.tasks = (tasks.data || [])
@@ -360,9 +365,9 @@ async function renderDashboard() {
   else if (seen) { const fresh = badges.find(b => !seen.includes(b.id)); if (fresh) { playBadgeChime(); toast(`Badge unlocked: ${fresh.name}`); } }
 }
 
-function go(tab, sub) { state.tab = tab; if (sub) state.sub = sub; renderShell(); scrollTo(0, 0); }
+function go(tab, sub) { if (tab !== 'log' || state.tab === 'log') state.edit = state.fromPos = null; state.tab = tab; if (sub) state.sub = sub; renderShell(); scrollTo(0, 0); }
 function logOut() {
-  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = null; state.watch = []; state.capital = 0;
+  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = state.rules = null; state.open = []; state.plans = {}; state.deskOk = false; planPatch = {}; state.edit = state.fromPos = state.jr = state.calc = null; state.watch = []; state.capital = 0;
   renderLogin();
 }
 
@@ -392,7 +397,7 @@ function renderShell() {
   document.getElementById('moreBtn').onclick = openMore;
   app.querySelectorAll('[data-grp]').forEach(b => { b.onclick = () => { const open = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!open)); b.closest('section').lastElementChild.hidden = open; prefs.closed[b.dataset.grp] = open; savePrefs(); }; });
   const v = document.getElementById('view');
-  if (state.loadErr && !['market', 'econ', 'tv', 'calc', 'settings'].includes(cur)) { v.innerHTML = `<div class="noshot tall"><h2>Your trades didn't load</h2><p>They're still saved. Check your connection and try again.</p><button id="retry">Try again</button></div>`; document.getElementById('retry').onclick = renderDashboard; }
+  if (state.loadErr && !['market', 'econ', 'tv', 'calc', 'settings', 'board', 'news'].includes(cur)) { v.innerHTML = `<div class="noshot tall"><h2>Your trades didn't load</h2><p>They're still saved. Check your connection and try again.</p><button id="retry">Try again</button></div>`; document.getElementById('retry').onclick = renderDashboard; }
   else PAGES[cur](v, state.mine);
   startLive();
 }

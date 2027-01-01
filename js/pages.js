@@ -1,26 +1,22 @@
 // The pages a student sees.
-const PAGES = { today: renderToday, brief: renderBrief, econ: renderEcon, mine: renderMine, log: renderLogForm, watch: renderWatchlist, tv: renderTv, calc: renderRiskCalc, perf: renderPerf, risk: renderRiskPage, strat: renderStrat, behav: renderBehav, progress: renderProgress, score: renderScore, board: renderLeaderboard, market: renderMarket, news: renderNews, profile: renderProfile, settings: renderSettings };
+const PAGES = { today: renderToday, brief: renderBrief, econ: renderEcon, mine: renderMine, log: renderLogForm, watch: renderWatchlist, tv: renderTv, calc: renderRiskCalc, rmc: renderRiskCenter, perf: renderPerf, risk: renderRiskPage, strat: renderStrat, behav: renderBehav, progress: renderProgress, score: renderScore, board: renderLeaderboard, market: renderMarket, news: renderNews, profile: renderProfile, settings: renderSettings };
 const RANGES = [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['all', 'All']];
 const rangeSeg = () => `<div class="seg mini" role="group" aria-label="Period">${RANGES.map(([k, l]) => `<button data-range="${k}" aria-pressed="${state.range === k}">${l}</button>`).join('')}</div>`;
 function bindRange(v, again) { v.querySelectorAll('[data-range]').forEach(b => { b.onclick = () => { state.range = b.dataset.range; again(); const x = v.querySelector(`[data-range="${state.range}"]`); if (x) x.focus(); }; }); }
 const rangeWord = () => state.range === 'all' ? 'all your trades' : state.range === '365' ? 'the last year' : `the last ${state.range} days`;
 
-// ===================== Today's plan, kept on this device =====================
-// There is no place for it in the database yet, so the screen says so wherever it is shown.
-const dayKey = d => `cr8_day_${state.myId || 'me'}_${d}`;
-const EMPTY_DAY = { prep: false, econ: false, bias: '', why: '', maxLoss: '', maxTrades: '', skip: false, review: '', note: '' };
-function readDay(d) { try { return { ...EMPTY_DAY, ...JSON.parse(localStorage.getItem(dayKey(d)) || '{}') }; } catch (e) { return { ...EMPTY_DAY }; } }
-function writeDay(d, patch) { try { localStorage.setItem(dayKey(d), JSON.stringify({ ...readDay(d), ...patch })); return true; } catch (e) { toast('This browser is blocking storage, so the plan can\'t be saved.'); return false; } }
-const DEVICE_NOTE = '<p class="small muted">Your plan and notes are saved on this device only.</p>';
+// Today's plan comes first; the standing rules from the Risk center fill any gap.
+function limitsFor(d) { const p = readDay(d), r = state.rules || {}; return { ...r, daily_loss: p.maxLoss > 0 ? +p.maxLoss : r.daily_loss, max_trades: p.maxTrades > 0 ? +p.maxTrades : r.max_trades }; }
+const riskNow = (trades, d) => Calc.riskState(trades, state.open, limitsFor(d || localISODate()), d || localISODate(), prefs.week);
 
 function workflow(d, trades) {
-  const p = readDay(d), t = trades.filter(x => x.trade_date === d), weak = t.filter(x => Calc.journalCompletion(x).score < 75), watching = (state.watch || []).filter(w => w.status === 'watching').length;
+  const p = readDay(d), lim = limitsFor(d), set = lim.daily_loss > 0 && lim.max_trades > 0, t = trades.filter(x => x.trade_date === d), weak = t.filter(x => Calc.journalCompletion(x).score < 75), watching = (state.watch || []).filter(w => w.status === 'watching').length;
   return [
     { k: 'prep', name: 'Pre-market preparation', done: p.prep, tick: true, note: 'Sleep, screens, rules in front of you' },
     { k: 'econ', name: 'Economic calendar reviewed', done: p.econ, tick: true, go: 'econ', note: 'Know the news times before you enter' },
     { k: 'watch', name: 'Watchlist prepared', done: watching > 0, go: 'watch', note: watching ? `${plural(watching, 'setup')} waiting` : 'Add the setups you would take' },
     { k: 'bias', name: 'Market bias set', done: !!p.bias, go: 'brief', note: p.bias ? p.bias : 'Bullish, bearish or neutral' },
-    { k: 'risk', name: 'Risk planned', done: p.maxLoss > 0 && p.maxTrades > 0, go: 'brief', note: p.maxLoss > 0 && p.maxTrades > 0 ? `Stop at ${p.maxLoss}% or ${plural(+p.maxTrades, 'trade')}` : 'Set a loss limit and a trade limit' },
+    { k: 'risk', name: 'Risk planned', done: set, go: 'brief', note: set ? `Stop at ${lim.daily_loss}% or ${plural(lim.max_trades, 'trade')}` : 'Set a loss limit and a trade limit' },
     { k: 'trade', name: 'Traded, or chose to wait', done: t.length > 0 || p.skip, skip: !t.length, note: t.length ? `${plural(t.length, 'trade')} logged` : p.skip ? 'You chose not to trade' : 'No setup is a valid answer' },
     { k: 'journal', name: 'Journal complete', done: (t.length > 0 && !weak.length) || (!t.length && p.skip), go: t.length ? 'mine' : null, note: t.length ? (weak.length ? `${plural(weak.length, 'trade')} missing details` : 'Every trade has its details') : 'Counts once you trade or skip' },
     { k: 'review', name: 'Post-market review', done: !!p.review.trim(), go: 'brief', note: p.review.trim() ? 'Written' : 'Two sentences are enough' }
@@ -28,17 +24,18 @@ function workflow(d, trades) {
 }
 function workflowHTML(d, trades) {
   const w = workflow(d, trades), n = w.filter(x => x.done).length;
-  return `<section class="panel" aria-label="Today's workflow"><div class="ph"><h2>Today's workflow</h2><span class="small soft">${n} of ${w.length}</span></div><div class="steps" aria-hidden="true">${w.map(x => `<i class="${x.done ? 'on' : ''}"></i>`).join('')}</div><div class="rows wf">${w.map(x => `<div class="${x.done ? 'done' : ''}">${x.tick || x.skip ? `<button class="tick ${x.done ? 'on' : ''}" data-wf="${x.k}" aria-pressed="${x.done}" aria-label="${x.skip ? 'I chose not to trade today' : esc(x.name)}">${x.done ? ic('check', 's') : ''}</button>` : `<span class="tick still ${x.done ? 'on' : ''}">${x.done ? ic('check', 's') : ''}</span>`}<div><b>${x.name}</b><p>${esc(x.note)}</p></div>${x.go ? `<button class="btn-plain small" data-go="${x.go}" aria-label="Open ${esc(PAGE_NAME[x.go])}">Open</button>` : ''}</div>`).join('')}</div><div class="pb">${DEVICE_NOTE}</div></section>`;
+  return `<section class="panel" aria-label="Today's workflow"><div class="ph"><h2>Today's workflow</h2><span class="small soft">${n} of ${w.length}</span></div><div class="steps" aria-hidden="true">${w.map(x => `<i class="${x.done ? 'on' : ''}"></i>`).join('')}</div><div class="rows wf">${w.map(x => `<div class="${x.done ? 'done' : ''}">${x.tick || x.skip ? `<button class="tick ${x.done ? 'on' : ''}" data-wf="${x.k}" aria-pressed="${x.done}" aria-label="${x.skip ? 'I chose not to trade today' : esc(x.name)}">${x.done ? ic('check', 's') : ''}</button>` : `<span class="tick still ${x.done ? 'on' : ''}">${x.done ? ic('check', 's') : ''}</span>`}<div><b>${x.name}</b><p>${esc(x.note)}</p></div>${x.go ? `<button class="btn-plain small" data-go="${x.go}" aria-label="Open ${esc(PAGE_NAME[x.go])}">Open</button>` : ''}</div>`).join('')}</div><div class="pb">${planNote()}</div></section>`;
 }
 function bindWorkflow(v, d, again) { v.querySelectorAll('[data-wf]').forEach(b => { b.onclick = () => { const k = b.dataset.wf === 'trade' ? 'skip' : b.dataset.wf; writeDay(d, { [k]: !readDay(d)[k] }); again(); const x = v.querySelector(`[data-wf="${b.dataset.wf}"]`); if (x) x.focus(); }; }); }
 
 function riskNotice(d, trades) {
-  const p = readDay(d), r = Calc.dayRisk(trades.filter(t => t.trade_date === d), p), out = [];
-  if (r.loss === 'over') out.push(`You are down ${r1(r.lost)}% today. Your limit was ${p.maxLoss}%. Stop trading for the day.`);
-  else if (r.loss === 'near') out.push(`You are down ${r1(r.lost)}% today, close to your ${p.maxLoss}% limit.`);
-  if (r.count === 'over') out.push(`You took ${r.n} trades today. Your plan was ${p.maxTrades}.`);
-  else if (r.count === 'near') out.push(`That was your last planned trade today (${p.maxTrades}).`);
-  return out.length ? `<section class="panel alert ${[r.loss, r.count].includes('over') ? 'over' : ''}" role="alert">${ic('risk')}<div>${out.map(x => `<p>${x}</p>`).join('')}</div></section>` : '';
+  const s = riskNow(trades, d), out = [], say = (k, over, near) => { if (s[k].level === 'over') out.push(over); else if (s[k].level === 'near') out.push(near); };
+  say('day', `You are down ${r1(s.day.used)}% today. Your limit was ${s.day.max}%. Stop trading for the day.`, `You are down ${r1(s.day.used)}% today, close to your ${s.day.max}% limit.`);
+  say('trades', `You took ${s.trades.used} trades today. Your plan was ${s.trades.max}.`, `That was your last planned trade today (${s.trades.max}).`);
+  say('week', `You are down ${r1(s.week.used)}% this week. Your limit is ${s.week.max}%. Stop until next week.`, `You are down ${r1(s.week.used)}% this week, close to your ${s.week.max}% limit.`);
+  say('drawdown', `Your account is ${r1(s.drawdown.used)}% below its high. Your limit is ${s.drawdown.max}%. Stop, and talk to your mentor.`, `Your account is ${r1(s.drawdown.used)}% below its high, close to your ${s.drawdown.max}% limit.`);
+  say('open', `Your open positions risk ${r1(s.open.used)}% together. Your limit is ${s.open.max}%. Don't add another one.`, `Your open positions risk ${r1(s.open.used)}% together, close to your ${s.open.max}% limit.`);
+  return out.length ? `<section class="panel alert ${['day', 'trades', 'week', 'drawdown', 'open'].some(k => s[k].level === 'over') ? 'over' : ''}" role="alert">${ic('risk')}<div>${out.map(x => `<p>${x}</p>`).join('')}</div></section>` : '';
 }
 
 // ===================== Account overview =====================
@@ -107,7 +104,7 @@ function renderToday(v, trades) {
       <div class="a-score">${scoreHTML(list)}</div>
       <div class="a-flow">${workflowHTML(today, trades)}</div>
       <div class="a-cal"><section class="panel" id="calBox"></section></div>
-      <div class="a-last"><section class="panel"><div class="ph"><h2>Latest trades</h2>${trades.length ? '<button class="btn-plain small" data-go="mine">See all</button>' : ''}</div><div class="rows mt6">${trades.length ? trades.slice(0, 4).map(tradeRow).join('') : '<p class="muted padx">Nothing logged yet.</p>'}</div></section>
+      <div class="a-last"><section class="panel"><div class="ph"><h2>Latest trades</h2>${trades.length ? '<button class="btn-plain small" data-go="mine">See all</button>' : ''}</div><div class="rows mt6">${trades.length ? trades.filter(t => !t.archived).slice(0, 4).map(tradeRow).join('') : '<p class="muted padx">Nothing logged yet.</p>'}</div></section>
         <section class="panel pb rankcard"><span class="gold">${tierMark(tier.currentIndex, 36, true)}</span><div><h2>${tier.name}</h2><p class="small soft">${tier.next ? `${tier.next.name} needs ${tier.next.minTrades} trades and a rank score of ${tier.next.minScore}. You have ${tier.total} and ${tier.score}.` : 'The top rank. Keep protecting it.'}</p></div></section></div>
     </div>${RISK_LINE}`;
   drawChart(v, list); renderCalendar(v.querySelector('#calBox'), trades); bindNotes(v); bindRows(v, trades); bindRange(v, again); bindWorkflow(v, today, again);
@@ -147,7 +144,7 @@ function renderCalendar(box, trades) {
 function openDay(d) {
   const t = state.mine.filter(x => x.trade_date === d).sort(byTime), p = readDay(d), ex = t.length ? Math.round(Calc.mean(t.map(x => Calc.execution(x).total))) : null, jr = t.length ? Math.round(Calc.mean(t.map(x => Calc.journalCompletion(x).score))) : null, net = Calc.compound(t.map(pnlOf));
   const f = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`;
-  const dlg = openDialog(dlgHead(niceDate(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), t.length ? plural(t.length, 'trade') : 'No trades') + `<div class="db">${t.length ? `<dl class="monthsum">${f('Result', `<span class="${wl(net)}">${pct(net)}</span>`)}${f('Execution', `${ex}, ${gradeOf(ex)}`)}${f('Journal', jr + '% filled in')}</dl><div class="rows boxed">${t.map(tradeRow).join('')}</div>` : ''}${p.bias || p.maxLoss || p.review ? `<dl class="says mt14">${p.bias ? `<dt>Bias that day</dt><dd>${esc(p.bias)}${p.why ? `: ${esc(p.why)}` : ''}</dd>` : ''}${p.maxLoss ? `<dt>Risk plan</dt><dd>Stop at ${esc(p.maxLoss)}%${p.maxTrades ? ` or ${plural(+p.maxTrades, 'trade')}` : ''}</dd>` : ''}${p.review ? `<dt>Review</dt><dd>${esc(p.review)}</dd>` : ''}</dl>` : ''}<div class="field mt14"><label for="dayNote">Note for this day</label><textarea id="dayNote" placeholder="What should you remember about this day?">${esc(p.note)}</textarea></div>${DEVICE_NOTE}</div>`, { width: 560, onClose: () => { const b = document.getElementById('calBox'); if (b) renderCalendar(b, state.mine); } });
+  const dlg = openDialog(dlgHead(niceDate(d, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), t.length ? plural(t.length, 'trade') : 'No trades') + `<div class="db">${t.length ? `<dl class="monthsum">${f('Result', `<span class="${wl(net)}">${pct(net)}</span>`)}${f('Execution', `${ex}, ${gradeOf(ex)}`)}${f('Journal', jr + '% filled in')}</dl><div class="rows boxed">${t.map(tradeRow).join('')}</div>` : ''}${p.bias || p.maxLoss || p.review ? `<dl class="says mt14">${p.bias ? `<dt>Bias that day</dt><dd>${esc(p.bias)}${p.why ? `: ${esc(p.why)}` : ''}</dd>` : ''}${p.maxLoss ? `<dt>Risk plan</dt><dd>Stop at ${esc(p.maxLoss)}%${p.maxTrades ? ` or ${plural(+p.maxTrades, 'trade')}` : ''}</dd>` : ''}${p.review ? `<dt>Review</dt><dd>${esc(p.review)}</dd>` : ''}</dl>` : ''}<div class="field mt14"><label for="dayNote">Note for this day</label><textarea id="dayNote" placeholder="What should you remember about this day?">${esc(p.note)}</textarea></div>${planNote()}</div>`, { width: 560, onClose: () => { const b = document.getElementById('calBox'); if (b) renderCalendar(b, state.mine); } });
   dlg.$('#dayNote').oninput = e => writeDay(d, { note: e.target.value });
   bindRows(dlg.el, t);
 }
@@ -167,9 +164,9 @@ function renderBrief(v, trades) {
   <div class="stack"><section class="panel pb"><h2 class="mb12">Plan the day</h2>
       <span class="lab">Market bias</span><div class="qlpair three ql">${['Bullish', 'Neutral', 'Bearish'].map(pick).join('')}</div>
       <div class="field mt14"><label for="bfWhy">Why?</label><textarea id="bfWhy" data-d="why" placeholder="Gold held the Asian low and the 4-hour trend is up.">${esc(p.why)}</textarea></div>
-      <div class="two"><div class="field"><label for="bfLoss">Stop if I am down (%)</label><input id="bfLoss" data-d="maxLoss" type="number" inputmode="decimal" min="0" step="0.5" placeholder="2" value="${esc(p.maxLoss)}" /></div><div class="field"><label for="bfMax">Most trades today</label><input id="bfMax" data-d="maxTrades" type="number" inputmode="numeric" min="1" step="1" placeholder="3" value="${esc(p.maxTrades)}" /></div></div>
-      <p class="small soft">You get a warning here and in the Command Center at 80% of your loss limit, and again when you reach it.</p></section>
-    <section class="panel pb"><h2 class="mb12">After the market</h2><div class="field"><label for="bfRev">Review of the day</label><textarea id="bfRev" data-d="review" placeholder="What did I do well? What will I change tomorrow?">${esc(p.review)}</textarea></div>${DEVICE_NOTE}</section></div></div>`;
+      <div class="two"><div class="field"><label for="bfLoss">Stop if I am down (%)</label><input id="bfLoss" data-d="maxLoss" type="number" inputmode="decimal" min="0" step="0.5" placeholder="${esc((state.rules || {}).daily_loss || 2)}" value="${esc(p.maxLoss)}" /></div><div class="field"><label for="bfMax">Most trades today</label><input id="bfMax" data-d="maxTrades" type="number" inputmode="numeric" min="1" step="1" placeholder="${esc((state.rules || {}).max_trades || 3)}" value="${esc(p.maxTrades)}" /></div></div>
+      <p class="small soft">${state.rules && (state.rules.daily_loss || state.rules.max_trades) ? 'Leave these empty to use your standing rules from the <button class="linkish" data-go="rmc">Risk center</button>. ' : ''}You get a warning at 80% of your loss limit, and again when you reach it.</p></section>
+    <section class="panel pb"><h2 class="mb12">After the market</h2><div class="field"><label for="bfRev">Review of the day</label><textarea id="bfRev" data-d="review" placeholder="What did I do well? What will I change tomorrow?">${esc(p.review)}</textarea></div>${planNote()}</section></div></div>`;
   v.querySelectorAll('[data-d]').forEach(e => { e.oninput = () => writeDay(d, { [e.dataset.d]: e.value }); if (e.tagName === 'INPUT' || e.id === 'bfRev') e.onchange = again; });
   v.querySelectorAll('[data-bias]').forEach(b => { b.onclick = () => { writeDay(d, { bias: readDay(d).bias === b.dataset.bias ? '' : b.dataset.bias }); again(); v.querySelector(`[data-bias="${b.dataset.bias}"]`).focus(); }; });
   bindWorkflow(v, d, again);
@@ -208,7 +205,7 @@ function renderSettings(v) {
 // A cell that starts with = + - or @ could run as a formula in Excel, so text cells get a leading apostrophe
 function exportTrades(list) {
   if (!list.length) { toast('No trades to export yet.'); return; }
-  const cols = [['Date', 'trade_date'], ['Time', 'trade_time'], ['Instrument', 'instrument'], ['Setup', 'strategy'], ['Risk:reward', 'risk_reward'], ['Result', 'result'], ['Account change %', t => pnlOf(t)], ['Followed rules', t => brokeRules(t) ? 'No' : 'Yes'], ['Broken rules', t => (t.rule_violations || []).join('; ')], ['Execution score', t => Math.round(Calc.execution(t).total)], ['Setup checklist %', 'setup_score'], ['Patience', 'q_patience'], ['Exit to plan', 'q_exit'], ['Reason for entry', t => t.story_why || t.notes], ['Feeling', 'story_feeling'], ['Take again', 'story_again'], ['Lesson', 'story_lesson'], ['Screenshot', 'screenshot_url'], ['Mentor reviewed', t => t.reviewed ? 'Yes' : 'No']];
+  const cols = [['Date', 'trade_date'], ['Time', 'trade_time'], ['Instrument', 'instrument'], ['Setup', 'strategy'], ['Risk:reward', 'risk_reward'], ['Result', 'result'], ['Account change %', t => pnlOf(t)], ['Followed rules', t => brokeRules(t) ? 'No' : 'Yes'], ['Broken rules', t => (t.rule_violations || []).join('; ')], ['Execution score', t => Math.round(Calc.execution(t).total)], ['R-multiple', t => { const r = Calc.rMultiple(t); return r ? r2(r.r) : ''; }], ['Account', 'account'], ['Market', 'asset_class'], ['Direction', 'direction'], ['Entry price', 'entry_price'], ['Exit price', 'exit_price'], ['Stop loss', 'stop_loss'], ['Target', 'take_profit'], ['Size', 'position_size'], ['Size unit', 'size_unit'], ['Planned risk %', 'risk_pct'], ['Commission', 'commission'], ['Swap or funding', 'funding'], ['Exit date', 'exit_date'], ['Exit time', 'exit_time'], ['Timeframe', 'timeframe'], ['Market structure', 'structure'], ['Setup quality', 'setup_grade'], ['Checklist', t => (t.confluences || []).join('; ')], ['Reason for exit', 'exit_reason'], ['Feeling during', 'feel_during'], ['Feeling after', 'feel_after'], ['Confidence', 'confidence'], ['Kept to risk plan', t => t.risk_kept == null ? '' : t.risk_kept ? 'Yes' : 'No'], ['Setup checklist %', 'setup_score'], ['Patience', 'q_patience'], ['Exit to plan', 'q_exit'], ['Reason for entry', t => t.story_why || t.notes], ['Feeling before', 'story_feeling'], ['Take again', 'story_again'], ['Lesson', 'story_lesson'], ['Screenshot', 'screenshot_url'], ['Mentor reviewed', t => t.reviewed ? 'Yes' : 'No'], ['Archived', t => t.archived ? 'Yes' : 'No']];
   const cell = x => { if (typeof x === 'number') return x; let s = String(x == null ? '' : x); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
   const csv = '\ufeff' + [cols.map(c => cell(c[0])), ...[...list].sort(byTime).map(t => cols.map(c => cell(typeof c[1] === 'function' ? c[1](t) : t[c[1]])))].map(r => r.join(',')).join('\r\n');
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = `cr8-journal-${localISODate()}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -243,26 +240,31 @@ function bindRows(root, trades, mentor) {
 }
 
 function renderMine(v, trades) {
-  const q = state.jr = state.jr || { show: 'all', find: '', sort: 'date', dir: -1 };
-  const COLS = [['date', 'Date'], ['instrument', 'Pair'], ['strategy', 'Setup'], ['rr', 'Risk:reward', 1], ['pnl', 'Result', 1], ['rules', 'Rules'], ['grade', 'Grade'], ['lesson', 'Lesson'], ['rev', 'Mentor']];
-  const val = { date: t => t.trade_date + (t.trade_time || ''), instrument: t => (t.instrument || '').toUpperCase(), strategy: t => (t.strategy || '').toLowerCase(), rr: t => { const m = String(t.risk_reward || '').split(':'); return m.length === 2 ? m[1] / m[0] : -1; }, pnl: pnlOf, rules: t => brokeRules(t) ? 1 : 0, grade: t => Calc.execution(t).total, lesson: t => (t.story_lesson || '').toLowerCase(), rev: t => t.reviewed ? 1 : 0 };
+  const q = state.jr = state.jr || { show: 'all', find: '', sort: 'date', dir: -1, per: 'all', market: '', dir2: '', account: '' };
+  const COLS = [['date', 'Date'], ['instrument', 'Pair'], ['strategy', 'Setup'], ['pnl', 'Result', 1], ['r', 'R', 1], ['rr', 'Planned', 1], ['rules', 'Rules'], ['grade', 'Grade'], ['lesson', 'Lesson'], ['rev', 'Mentor']];
+  const R = t => { const x = Calc.rMultiple(t); return x ? x.r : null; }, market = t => t.asset_class || (Calc.instrument(t.instrument) || {}).type || '';
+  const val = { date: t => t.trade_date + (t.trade_time || ''), instrument: t => (t.instrument || '').toUpperCase(), strategy: t => (t.strategy || '').toLowerCase(), rr: t => Calc.rewardRatio(t) || -1, r: t => { const x = R(t); return x == null ? -1e9 : x; }, pnl: pnlOf, rules: t => brokeRules(t) ? 1 : 0, grade: t => Calc.execution(t).total, lesson: t => (t.story_lesson || '').toLowerCase(), rev: t => t.reviewed ? 1 : 0 };
   if (!trades.length) { v.innerHTML = `<div class="pagehead"><h1>Trade journal</h1></div>${empty('No trades yet', 'Log your first trade and it will appear here with its grade and lesson.', true)}`; return; }
+  const has = k => [...new Set(trades.map(k).filter(Boolean))], accs = has(t => t.account), mk = has(market), dirs = has(t => t.direction), arch = trades.some(t => t.archived);
+  if (q.show === 'arch' && !arch) q.show = 'all';
+  const pick = (k, l, opts) => `<label class="sr" for="jf_${k}">${l}</label><select id="jf_${k}" data-jf="${k}"><option value="">${l}: all</option>${opts.map(([a, b]) => `<option value="${esc(a)}" ${q[k] === a ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select>`;
   v.innerHTML = `<div class="pagehead"><div><h1>Trade journal</h1><p id="jSum"></p></div><button id="jCsv">${ic('save', 's')}Export CSV</button></div>
-    <div class="filters"><div class="find"><label class="sr" for="jFind">Find a pair, setup or lesson</label><input id="jFind" type="search" placeholder="Find a pair or setup" value="${esc(q.find)}" /></div>
-    <div class="seg mini" role="group" aria-label="Show">${[['all', 'All'], ['win', 'Wins'], ['loss', 'Losses'], ['broke', 'Broke a rule'], ['rev', 'Reviewed']].map(([k, l]) => `<button data-show="${k}">${l}</button>`).join('')}</div></div>
+    <div class="filters"><div class="find"><label class="sr" for="jFind">Find a pair, setup or note</label><input id="jFind" type="search" placeholder="Find a pair, setup or note" value="${esc(q.find)}" /></div>
+    <div class="seg mini" role="group" aria-label="Show">${[['all', 'All'], ['win', 'Wins'], ['loss', 'Losses'], ['broke', 'Broke a rule'], ['rev', 'Reviewed'], ...(arch ? [['arch', 'Archived']] : [])].map(([k, l]) => `<button data-show="${k}">${l}</button>`).join('')}</div>
+    <div class="picks">${pick('per', 'Period', RANGES.slice(0, 4))}${mk.length > 1 ? pick('market', 'Market', MARKETS.filter(m => mk.includes(m[0]))) : ''}${dirs.length ? pick('dir2', 'Direction', [['long', 'Long'], ['short', 'Short']]) : ''}${accs.length > 1 ? pick('account', 'Account', accs.map(a => [a, a])) : ''}</div></div>
     <section class="panel" style="overflow:hidden"><table class="tt"><thead><tr id="jHead"></tr></thead><tbody id="jBody"></tbody></table><div class="rows tlist hastable" id="jList"></div><div id="jNone"></div></section>${RISK_LINE}`;
   const $ = s => v.querySelector(s);
   let shown = trades;
   function paint() {
-    const f = q.find.trim().toLowerCase();
-    const list = trades.filter(t => (q.show === 'all' || (q.show === 'broke' ? brokeRules(t) : q.show === 'rev' ? t.reviewed : t.result === q.show)) && (!f || [t.instrument, t.strategy, t.story_lesson].join(' ').toLowerCase().includes(f)))
+    const f = q.find.trim().toLowerCase(), base = Calc.inRange(trades, q.per || 'all', localISODate()), hay = t => [t.instrument, t.strategy, t.story_lesson, t.story_why, t.exit_reason, t.account, t.timeframe, t.structure, ...(t.rule_violations || [])].join(' ').toLowerCase();
+    const list = base.filter(t => (q.show === 'arch' ? t.archived : !t.archived) && (['all', 'arch'].includes(q.show) || (q.show === 'broke' ? brokeRules(t) : q.show === 'rev' ? t.reviewed : t.result === q.show)) && (!q.market || market(t) === q.market) && (!q.dir2 || t.direction === q.dir2) && (!q.account || t.account === q.account) && (!f || hay(t).includes(f)))
       .sort((a, b) => { const x = val[q.sort](a), y = val[q.sort](b); return (x > y ? 1 : x < y ? -1 : 0) * q.dir || byTime(b, a); });
     shown = list;
-    const net = Calc.compound(list.map(pnlOf));
-    $('#jSum').textContent = list.length ? `${plural(list.length, 'trade')}, ${pct(net)} in total` : 'No trades match';
+    const net = Calc.compound(list.map(pnlOf)), rs = list.map(R).filter(x => x != null);
+    $('#jSum').textContent = (list.length ? `${plural(list.length, 'trade')}, ${pct(net)} in total${rs.length ? `, ${rText(Calc.mean(rs))} on average${rs.length < list.length ? ` over the ${rs.length} with prices or risk filled in` : ''}` : ''}` : 'No trades match') + (q.show === 'arch' ? '. Archived trades still count in your statistics and rank.' : '');
     v.querySelectorAll('[data-show]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.show === q.show)));
     $('#jHead').innerHTML = COLS.map(([k, l, r]) => `<th scope="col" class="${r ? 'r' : ''}" ${q.sort === k ? `aria-sort="${q.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button data-sort="${k}">${l}${q.sort === k ? (q.dir > 0 ? ' \u2191' : ' \u2193') : ''}</button></th>`).join('');
-    $('#jBody').innerHTML = list.map(t => `<tr data-row="${esc(t.id)}"><td class="num">${niceDate(t.trade_date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td><button class="open">${esc(t.instrument || 'Trade')}</button></td><td class="soft">${esc(t.strategy || '\u2013')}</td><td class="r num soft">${esc(t.risk_reward || '\u2013')}</td><td class="r num ${wl(pnlOf(t))}" style="font-weight:600;font-size:16px">${pct(pnlOf(t))}</td><td>${brokeRules(t) ? `<span class="tag bad" title="${esc((t.rule_violations || []).join(', '))}">${ic('flag', 's')}Broke ${(t.rule_violations || []).length || 1}</span>` : `<span class="tag">${ic('check', 's')}Followed</span>`}</td><td>${gradeTag(t)}</td><td class="les"><div>${esc(t.story_lesson || t.notes || '')}</div></td><td>${t.reviewed ? '<span class="tag ok">Reviewed</span>' : ''}</td></tr>`).join('');
+    $('#jBody').innerHTML = list.map(t => { const r = R(t); return `<tr data-row="${esc(t.id)}"><td class="num">${niceDate(t.trade_date, { day: 'numeric', month: 'short', year: '2-digit' })}</td><td><button class="open">${esc(t.instrument || 'Trade')}</button>${t.direction ? `<span class="small muted"> ${t.direction}</span>` : ''}</td><td class="soft">${esc(t.strategy || '\u2013')}</td><td class="r num ${wl(pnlOf(t))}" style="font-weight:600;font-size:16px">${pct(pnlOf(t))}</td><td class="r num ${r == null ? 'muted' : wl(r)}">${r == null ? '\u2013' : rText(r1(r))}</td><td class="r num soft">${esc(t.risk_reward || '\u2013')}</td><td>${brokeRules(t) ? `<span class="tag bad" title="${esc((t.rule_violations || []).join(', '))}">${ic('flag', 's')}Broke ${(t.rule_violations || []).length || 1}</span>` : `<span class="tag">${ic('check', 's')}Followed</span>`}</td><td>${gradeTag(t)}</td><td class="les"><div>${esc(t.story_lesson || t.notes || '')}</div></td><td>${t.reviewed ? '<span class="tag ok">Reviewed</span>' : ''}</td></tr>`; }).join('');
     $('#jList').innerHTML = list.map(tradeRow).join('');
     $('#jNone').innerHTML = list.length ? '' : '<p class="muted" style="padding:24px 16px">No trades match. Clear the search or choose All.</p>';
     v.querySelectorAll('[data-sort]').forEach(b => { b.onclick = () => { const k = b.dataset.sort; if (q.sort === k) q.dir *= -1; else { q.sort = k; q.dir = ['instrument', 'strategy', 'lesson'].includes(k) ? 1 : -1; } paint(); v.querySelector(`[data-sort="${k}"]`).focus(); }; });
@@ -271,32 +273,51 @@ function renderMine(v, trades) {
   }
   $('#jCsv').onclick = () => exportTrades(shown);
   $('#jFind').oninput = e => { q.find = e.target.value; paint(); };
+  v.querySelectorAll('[data-jf]').forEach(e => { e.onchange = () => { q[e.dataset.jf] = e.value; paint(); }; });
   v.querySelectorAll('[data-show]').forEach(b => { b.onclick = () => { q.show = b.dataset.show; paint(); }; });
   paint();
 }
 
 // ===================== One trade =====================
+const FIELD_NAME = { trade_date: 'Entry date', trade_time: 'Entry time', instrument: 'Pair', strategy: 'Setup', risk_reward: 'Planned risk:reward', result: 'Result', pnl_pct: 'Account change %', emotional: 'Broke rules', notes: 'Notes', screenshot_url: 'Main screenshot', setup_score: 'Setup checklist', rule_violations: 'Broken rules', q_patience: 'Patience', q_exit: 'Exit to plan', story_why: 'Reason for entry', story_feeling: 'Feeling before', story_again: 'Take it again', story_lesson: 'Lesson', account: 'Account', asset_class: 'Market', direction: 'Direction', entry_price: 'Entry price', exit_price: 'Exit price', stop_loss: 'Stop loss', take_profit: 'Target', position_size: 'Size', size_unit: 'Size unit', risk_pct: 'Planned risk %', commission: 'Commission', funding: 'Swap or funding', exit_date: 'Exit date', exit_time: 'Exit time', timeframe: 'Timeframe', structure: 'Market structure', setup_grade: 'Setup quality', confluences: 'Checklist', exit_reason: 'Reason for exit', feel_during: 'Feeling during', feel_after: 'Feeling after', confidence: 'Confidence', risk_kept: 'Kept to risk plan', shots: 'Other screenshots' };
+function editsHTML(list) {
+  const show = (k, x) => x == null || x === '' || (Array.isArray(x) && !x.length) ? 'empty' : k === 'screenshot_url' || k === 'shots' ? 'image' : typeof x === 'boolean' ? (x ? 'yes' : 'no') : Array.isArray(x) ? x.join(', ') : /_time$/.test(k) ? String(x).slice(0, 5) : String(x);
+  return list.length ? list.map(e => `<div class="part"><p class="small muted">${new Date(e.edited_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>${Object.keys(e.before).filter(k => !(k === 'notes' && 'story_why' in e.before)).map(k => `<p class="wide"><b>${FIELD_NAME[k] || esc(k)}:</b> <s class="muted">${esc(show(k, e.before[k]))}</s> ${esc(show(k, e.after[k]))}</p>`).join('')}</div>`).join('') : '<p class="muted">No edits.</p>';
+}
+function heldFor(t) {
+  const a = String(t.trade_time || '').slice(0, 5), b = String(t.exit_time || '').slice(0, 5); if (!t.exit_date) return null;
+  if (!b || !a || a === '00:00') { const d = Math.round((new Date(t.exit_date) - new Date(t.trade_date)) / 864e5); return d ? plural(d, 'day') : 'Same day'; }
+  const m = Math.round((new Date(`${t.exit_date}T${b}`) - new Date(`${t.trade_date}T${a}`)) / 6e4); return m < 0 ? null : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.floor(m / 1440)} d ${Math.floor(m % 1440 / 60)} h`;
+}
+const factList = l => l.filter(([, b, keep]) => b || keep).map(([a, b]) => `<div><dt>${a}</dt><dd>${esc(b || '\u2013')}</dd></div>`).join('');
 function openTradeDetail(t, mentor) {
-  const q = Calc.execution(t), total = Math.round(q.total), jc = Calc.journalCompletion(t), g = gradeOf(total), s = sessionOfTrade(t), img = safeImg(t.screenshot_url);
+  const q = Calc.execution(t), total = Math.round(q.total), jc = Calc.journalCompletion(t), g = gradeOf(total), s = sessionOfTrade(t), img = safeImg(t.screenshot_url), R = Calc.rMultiple(t), fees = (Number(t.commission) || 0) + (Number(t.funding) || 0), extra = [['before', 'Before the entry'], ['during', 'While open'], ['annotated', 'With notes drawn']].filter(([k]) => safeImg((t.shots || {})[k])), num = x => x == null ? null : big(x);
   const say = (l, x, c) => x ? `<dt>${l}</dt><dd class="${c || ''}">${esc(x)}</dd>` : '';
-  const story = say('Lesson', t.story_lesson, 'lesson') + say('Why this trade', t.story_why || t.notes) + say('Feeling at the time', t.story_feeling) + say('Would take it again', t.story_again);
+  const story = say('Lesson', t.story_lesson, 'lesson') + say('Why this trade', t.story_why || t.notes) + say('Why it was closed there', t.exit_reason) + say('Feeling before', t.story_feeling) + say('Feeling while it was open', t.feel_during) + say('Feeling after', t.feel_after) + say('Would take it again', t.story_again);
   const shareable = !mentor;
   let dlg;
   const draft = () => mentor && ['#fbGood', '#fbFix', '#fbTask'].some(i => dlg && dlg.$(i) && dlg.$(i).value.trim());
-  dlg = openDialog(`${dlgHead(`${esc(t.instrument || 'Trade')} <span class="num ${wl(pnlOf(t))}">${pct(pnlOf(t))}</span>`, `${niceDate(t.trade_date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}${String(t.trade_time || '').slice(0, 5) !== '00:00' && t.trade_time ? `, ${esc(String(t.trade_time).slice(0, 5))}` : ''}${s ? `, ${s} session` : ''}`, shareable ? `<button id="shareTrade">${ic('share', 's')}<span>Share card</span></button>` : '')}
+  dlg = openDialog(`${dlgHead(`${esc(t.instrument || 'Trade')} <span class="num ${wl(pnlOf(t))}">${pct(pnlOf(t))}</span>`, `${niceDate(t.trade_date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}${String(t.trade_time || '').slice(0, 5) !== '00:00' && t.trade_time ? `, ${esc(String(t.trade_time).slice(0, 5))}` : ''}${s ? `, ${s} session` : ''}`, shareable ? `<button id="tdEdit" aria-label="Edit this trade">${ic('edit', 's')}<span>Edit</span></button><button id="shareTrade" aria-label="Make a share card">${ic('share', 's')}<span>Share card</span></button>` : '')}
     <div class="db"><div class="split"><div>
-      ${img ? `<a href="${img}" target="_blank" rel="noopener"><img class="shot" src="${img}" alt="Chart screenshot for ${esc(t.instrument || 'this trade')}" /></a>` : `<div class="noshot">${ic('camera')}No chart screenshot</div>`}
+      ${img ? `<a href="${img}" target="_blank" rel="noopener"><img class="shot" src="${img}" alt="Chart screenshot for ${esc(t.instrument || 'this trade')}" /></a>` : `<div class="noshot">${ic('camera')}No chart screenshot</div>`}${extra.length ? `<div class="thumbs">${extra.map(([k, l]) => `<a href="${safeImg(t.shots[k])}" target="_blank" rel="noopener"><img src="${safeImg(t.shots[k])}" alt="" loading="lazy" /><span class="small muted">${l}</span></a>`).join('')}</div>` : ''}
       <dl class="says" style="margin-top:16px">${story || '<dd class="muted">No notes on this trade.</dd>'}</dl>
       ${(t.rule_violations || []).length ? `<h3 style="margin-bottom:6px">Broken rules</h3><div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-bottom:14px">${t.rule_violations.map(x => `<span class="tag bad">${ic('flag', 's')}${esc(x)}</span>`).join('')}</div>` : ''}
+      <h3 style="margin:22px 0 0">The money side</h3><dl class="facts">${factList([['Result', `${t.result === 'win' ? 'Win' : 'Loss'}, ${pct(pnlOf(t))}`], ['R-multiple', R ? rText(R.r) + (R.from === 'percent' ? ', from % risked' : '') : null], ['Planned risk:reward', t.risk_reward, 1], ['Risk planned', t.risk_pct != null ? +t.risk_pct + '%' : null], ['Direction', t.direction === 'long' ? 'Long' : t.direction === 'short' ? 'Short' : null], ['Entry', num(t.entry_price)], ['Exit', num(t.exit_price)], ['Stop loss', num(t.stop_loss)], ['Target', num(t.take_profit)], ['Size', t.position_size != null ? `${+t.position_size} ${t.size_unit || ''}` : null], ['Fees paid', fees ? r2(fees).toLocaleString('en-US') : null], ['Held for', heldFor(t)], ['Account', t.account]])}</dl>
     </div><div>
       <div style="display:flex;align-items:center;gap:14px;margin-bottom:16px"><span class="grade ${g}" style="min-width:58px;height:58px;font-size:32px">${g}</span><div><h2>${total} out of 100</h2><p class="small soft">How well it was executed, win or lose</p></div></div>
       ${[['Risk management', q.risk], ['Trading plan', q.plan], ['Emotional discipline', q.emotion], ['Journal completion', q.journal]].map(([l, x]) => meter(l, Math.round(x), null, x < 50 ? 'bad' : x < 70 ? 'low' : '')).join('')}${jc.missing.length ? `<p class="small muted">Not filled in: ${jc.missing.join(', ')}.</p>` : ''}${t.result === 'loss' && -pnlOf(t) > RISK_LIMIT_PCT ? `<p class="small flag mt6">This loss was bigger than ${RISK_LIMIT_PCT}% of the account.</p>` : ''}
-      <dl class="facts" style="margin-top:16px">${[['Result', t.result === 'win' ? 'Win' : 'Loss'], ['Rules', brokeRules(t) ? 'Broken' : 'Followed'], ['Setup', t.strategy], ['Risk:reward', t.risk_reward], ['Setup checklist', t.setup_score != null ? t.setup_score + '%' : null], ['Mentor review', t.reviewed ? 'Done' : 'Not yet']].map(([a, b]) => `<div><dt>${a}</dt><dd>${esc(b || '\u2013')}</dd></div>`).join('')}</dl>
+      <dl class="facts" style="margin-top:16px">${factList([['Rules', brokeRules(t) ? 'Broken' : 'Followed'], ['Kept to risk plan', t.risk_kept == null ? null : t.risk_kept ? 'Yes' : 'No'], ['Setup', t.strategy, 1], ['Setup quality', t.setup_grade], ['Setup checklist', t.setup_score != null ? t.setup_score + '%' : null], ['Confidence', t.confidence ? t.confidence + ' of 5' : null], ['Timeframe', t.timeframe], ['Market structure', t.structure], ['Mentor review', t.reviewed ? 'Done' : 'Not yet']])}</dl>
+      ${mentor ? '' : `<div class="acts mt14"><button id="tdArch">${ic('box', 's')}${t.archived ? 'Move back to journal' : 'Archive'}</button></div>`}${t.updated_at ? '<button id="tdHist" class="btn-plain small" style="padding-left:0">See what was edited</button><div id="tdHistBox"></div>' : ''}
       ${mentor ? `<div style="margin-top:22px"><h2 style="margin-bottom:10px">Your feedback to ${esc(mentor.nick)}</h2>
         <div class="field"><label for="fbGood">What did they do well?</label><textarea id="fbGood"></textarea></div><div class="field"><label for="fbFix">What is the one thing to fix?</label><textarea id="fbFix"></textarea></div><div class="field"><label for="fbTask">Task for the next trade</label><textarea id="fbTask"></textarea></div>
         <button id="fbSend" class="btn-gold full">Send feedback and mark reviewed</button><p id="fbMsg" class="err" role="status"></p></div>` : ''}
     </div></div></div>`, { guard: draft });
-  if (shareable) dlg.$('#shareTrade').onclick = () => openShareCard(t);
+  if (dlg.$('#tdHist')) dlg.$('#tdHist').onclick = async () => { const b = dlg.$('#tdHist'); b.disabled = true; const { data, error } = mentor ? await sb.rpc('admin_trade_edits', { p_trade_id: t.id, p_admin_password: state.adminPass }) : await sb.rpc('my_trade_edits', { p_code: state.currentCode, p_id: t.id }); b.disabled = false; if (error) { toast('The history didn\'t load. Try again.'); return; } b.remove(); dlg.$('#tdHistBox').innerHTML = editsHTML(data || []); };
+  if (!mentor) {
+    dlg.$('#shareTrade').onclick = () => openShareCard(t);
+    dlg.$('#tdEdit').onclick = () => { dlg.close(); state.tab = ''; state.edit = t; go('log'); };
+    dlg.$('#tdArch').onclick = async () => { const b = dlg.$('#tdArch'), x = !t.archived; b.disabled = true; const { error } = await sb.rpc('set_trade_archived', { p_code: state.currentCode, p_id: t.id, p_archived: x }); if (error) { b.disabled = false; toast('That didn\'t save. Try again.'); return; } t.archived = x; dlg.close(); toast(x ? 'Archived. It still counts in your statistics.' : 'Back in your journal'); renderShell(); };
+  }
   if (mentor) dlg.$('#fbSend').onclick = async () => {
     const x = i => dlg.$(i).value.trim(), msg = dlg.$('#fbMsg'), btn = dlg.$('#fbSend');
     const detail = [x('#fbGood') && 'Did well: ' + x('#fbGood'), x('#fbFix') && 'Fix: ' + x('#fbFix'), x('#fbTask') && 'Next trade: ' + x('#fbTask')].filter(Boolean).join('\n');
@@ -349,48 +370,84 @@ async function openShareCard(t) {
   if (navigator.canShare && navigator.canShare({ files: [file] })) { const b = d.$('#scShare'); b.hidden = false; b.onclick = () => navigator.share({ files: [file] }).catch(() => {}); }
 }
 
-// ===================== Log a trade =====================
+// ===================== Log or edit a trade =====================
+const RULES = ['Entered early', 'Moved stop loss', 'Over leveraged', 'Revenge trade', 'No clear setup', 'Ignored higher timeframe'];
+const CHECKS = ['Clear market structure', 'Liquidity / key level present', 'Volume confirmation', 'Higher timeframe aligned', 'Risk properly defined'];
+const MARKETS = [['forex', 'Forex'], ['crypto', 'Crypto'], ['commodity', 'Gold and commodities'], ['index', 'Indices'], ['stock', 'Stocks']];
+const UNITS = [['lots', 'Lots'], ['units', 'Units or coins'], ['contracts', 'Contracts']];
+const FRAMES = ['1m', '5m', '15m', '30m', '1h', '4h', 'Daily', 'Weekly'], STRUCTURE = ['Uptrend', 'Downtrend', 'Range', 'Reversal', 'Unclear'];
+const SHOTS = [['before', 'Before the entry'], ['during', 'While it was open'], ['main', 'After the exit, main chart'], ['annotated', 'With your notes drawn on it']];
+const numOf = x => { const s = String(x == null ? '' : x).replace(/[\s%$]/g, '').replace(/^(\d{1,3})(,\d{3})+(?=\.|$)/, m => m.replace(/,/g, '')).replace(',', '.'); return /^-?\d*\.?\d+$/.test(s) ? parseFloat(s) : null; };
+const BLANK = { instrument: '', result: null, pnl: '', followed: null, lesson: '', date: '', time: '', strategy: '', rr: '', violations: [], checks: [], patience: null, exit: null, why: '', feeling: '', again: null,
+  account: '', market: '', dir: null, entry: '', exitPrice: '', stop: '', target: '', size: '', unit: '', riskPct: '', fee: '', funding: '', exitDate: '', exitTime: '', timeframe: '', structure: '', setupGrade: null, exitWhy: '', feelDuring: '', feelAfter: '', confidence: null, riskKept: null, urls: {} };
+function formFromTrade(t) {
+  const s = x => x == null ? '' : String(x), hm = x => { const v = s(x).slice(0, 5); return v === '00:00' ? '' : v; }, n = t.confluences || [];
+  return { ...BLANK, instrument: s(t.instrument), result: t.result, pnl: s(Math.abs(pnlOf(t))), followed: brokeRules(t) ? 'no' : 'yes', lesson: s(t.story_lesson), date: t.trade_date, time: hm(t.trade_time), strategy: s(t.strategy), rr: s(t.risk_reward), violations: [...(t.rule_violations || [])], checks: [...n], oldScore: n.length ? null : t.setup_score, patience: t.q_patience, exit: t.q_exit, why: s(t.story_why || t.notes), feeling: s(t.story_feeling), again: t.story_again,
+    account: s(t.account), market: s(t.asset_class), dir: t.direction, entry: s(t.entry_price), exitPrice: s(t.exit_price), stop: s(t.stop_loss), target: s(t.take_profit), size: s(t.position_size), unit: s(t.size_unit), riskPct: s(t.risk_pct), fee: s(t.commission), funding: s(t.funding), exitDate: s(t.exit_date), exitTime: hm(t.exit_time), timeframe: s(t.timeframe), structure: s(t.structure), setupGrade: t.setup_grade, exitWhy: s(t.exit_reason), feelDuring: s(t.feel_during), feelAfter: s(t.feel_after), confidence: t.confidence == null ? null : String(t.confidence), riskKept: t.risk_kept == null ? null : t.risk_kept ? 'yes' : 'no',
+    urls: { ...(t.shots || {}), ...(t.screenshot_url ? { main: t.screenshot_url } : {}) } };
+}
 function renderLogForm(v, myTrades) {
-  const RULES = ['Entered early', 'Moved stop loss', 'Over leveraged', 'Revenge trade', 'No clear setup', 'Ignored higher timeframe'];
-  const CHECKS = ['Clear market structure', 'Liquidity / key level present', 'Volume confirmation', 'Higher timeframe aligned', 'Risk properly defined'];
-  const draftKey = 'cr8_draft_' + (state.myId || 'me');
-  let d = { instrument: '', result: null, pnl: '', followed: null, lesson: '', date: localISODate(), time: localHHMM(), strategy: '', rr: '', violations: [], checks: [], patience: null, exit: null, why: '', feeling: '', again: null }, restored = false;
-  try { const s = JSON.parse(localStorage.getItem(draftKey) || 'null'); if (s) { d = { ...d, ...s }; restored = true; } } catch (e) { /* ignore a damaged draft */ }
-  const saveDraft = () => { try { localStorage.setItem(draftKey, JSON.stringify(d)); } catch (e) { /* storage full or blocked */ } };
+  const edit = state.edit, from = state.fromPos, draftKey = 'cr8_draft_' + (state.myId || 'me'), fresh = { ...BLANK, date: localISODate(), time: localHHMM(), id: crypto.randomUUID() };
+  let d = edit ? formFromTrade(edit) : { ...fresh }, restored = false;
+  if (!edit && from) d = { ...fresh, posId: from.id, instrument: from.instrument, dir: from.direction, entry: from.entry_price || '', stop: from.stop_loss || '', target: from.take_profit || '', size: from.position_size || '', unit: from.size_unit || '', riskPct: from.risk_pct > 0 ? from.risk_pct : '', account: from.account || '', date: from.opened_on, time: String(from.opened_at || '').slice(0, 5), exitDate: localISODate(), exitTime: localHHMM() };
+  else if (!edit) try { const s = JSON.parse(localStorage.getItem(draftKey) || 'null'); if (s) { d = { ...fresh, ...s, urls: {} }; restored = true; } } catch (e) { /* ignore a damaged draft */ }
+  const files = {}, saveDraft = () => { if (edit) return; try { localStorage.setItem(draftKey, JSON.stringify(d)); } catch (e) { /* storage full or blocked */ } };
   const clearDraft = () => { try { localStorage.removeItem(draftKey); } catch (e) { /* nothing to clear */ } };
-  state.imgFile = null;
   const counts = {}; myTrades.forEach(t => { const k = (t.instrument || '').trim().toUpperCase(); if (k) counts[k] = (counts[k] || 0) + 1; });
-  const pairs = [...new Set([...Object.keys(counts).sort((a, b) => counts[b] - counts[a]), 'BTC/USDT', 'XAU/USD', 'EUR/USD', 'ETH/USDT'])].slice(0, 5);
+  const pairs = [...new Set([...Object.keys(counts).sort((a, b) => counts[b] - counts[a]), 'BTC/USDT', 'XAU/USD', 'EUR/USD', 'ETH/USDT'])].slice(0, 5), uniq = k => [...new Set(myTrades.map(t => t[k]).filter(Boolean))].slice(0, 20);
   const pick = (g, val, label, cls) => `<button type="button" class="${cls || ''}" data-group="${g}" data-value="${esc(val)}" aria-pressed="false">${label}</button>`;
   const tick = (g, l, cls) => `<button type="button" class="tickrow ${cls || ''}" data-multi="${g}" data-value="${esc(l)}" aria-pressed="false"><span class="bx">${ic('check', 's')}</span>${esc(l)}</button>`;
   const err = k => `<p class="err" data-err="${k}"></p>`;
-  v.innerHTML = `<div class="pagehead"><div><h1>Log a trade</h1><p>${restored ? 'Your unfinished trade is still here. <a href="#" id="qlClear">Start over</a>' : 'Five answers, under a minute. Add the rest if you have time.'}</p></div></div>
-  <div class="logwrap"><div class="ql">
+  const inp = (k, l, ph, x) => `<div class="field"><label for="ql_${k}">${l}</label><input id="ql_${k}" data-f="${k}" placeholder="${ph || ''}" autocomplete="off" ${x || ''} />${err(k)}</div>`, nin = (k, l, ph) => inp(k, l, ph, 'inputmode="decimal"');
+  const sel = (k, l, opts) => `<div class="field"><label for="ql_${k}">${l}</label><select id="ql_${k}" data-f="${k}"><option value="">Not set</option>${opts.map(o => Array.isArray(o) ? `<option value="${o[0]}">${o[1]}</option>` : `<option>${o}</option>`).join('')}</select></div>`;
+  const area = (k, l, ph) => `<div class="field"><label for="ql_${k}">${l}</label><textarea id="ql_${k}" data-f="${k}" placeholder="${ph || ''}"></textarea></div>`;
+  const list = (id, a) => `<datalist id="${id}">${a.map(x => `<option value="${esc(x)}"></option>`).join('')}</datalist>`;
+  v.innerHTML = `<div class="pagehead"><div><h1>${edit ? 'Edit trade' : 'Log a trade'}</h1><p>${edit ? 'The earlier version stays in the trade\'s history, where you and your mentor can see it.' : from ? `Closing your ${esc(from.instrument)} position. Add how it ended.` : restored ? 'Your unfinished trade is still here. <a href="#" id="qlClear">Start over</a>' : 'Five answers, under a minute. Add the rest if you have time.'}</p></div>${edit ? '<button id="qlCancel">Cancel</button>' : ''}</div>
+  <div class="logwrap ${edit ? 'solo' : ''}"><div class="ql">
     <div class="field"><label for="qlInstrument">What did you trade?</label><input id="qlInstrument" data-f="instrument" placeholder="XAU/USD" autocomplete="off" autocapitalize="characters" /><div class="chips">${pairs.map(p => `<button type="button" data-pair="${esc(p)}">${esc(p)}</button>`).join('')}</div>${err('instrument')}</div>
     <div class="field"><span class="lab">How did it close?</span><div class="qlpair">${pick('result', 'win', 'Win', 'up')}${pick('result', 'loss', 'Loss', 'down')}</div>${err('result')}</div>
-    <div class="field"><label for="qlPnl">Account change</label><div class="pnl"><span class="sign" id="qlSign"></span><input id="qlPnl" data-f="pnl" inputmode="decimal" placeholder="1.5" autocomplete="off" /><span class="pct">%</span></div>${err('pnl')}</div>
+    <div class="field"><label for="qlPnl">Account change, after fees</label><div class="pnl"><span class="sign" id="qlSign"></span><input id="qlPnl" data-f="pnl" inputmode="decimal" placeholder="1.5" autocomplete="off" /><span class="pct">%</span></div>${err('pnl')}</div>
     <div class="field"><span class="lab">Did you follow your rules?</span><div class="qlpair">${pick('followed', 'yes', 'Yes')}${pick('followed', 'no', 'No', 'no')}</div>${err('followed')}</div>
     <div class="field" id="qlRules" hidden><span class="lab">Which rules did you break?</span>${RULES.map(r => tick('violations', r, 'rule')).join('')}</div>
     <div class="field"><label for="qlLesson">One lesson from this trade</label><textarea id="qlLesson" data-f="lesson" placeholder="Waited for the retest and the entry was cleaner."></textarea>${err('lesson')}</div>
-    <details><summary>Screenshot, date and setup</summary><div style="padding-bottom:4px">
-      <div class="field"><label for="imgInput">Chart screenshot</label><input type="file" id="imgInput" accept="image/*" /><div id="imgPreviewWrap" style="margin-top:8px"></div></div>
-      <div class="two"><div class="field"><label for="qlDate">Date</label><input type="date" id="qlDate" data-f="date" />${err('date')}</div><div class="field"><label for="qlTime">Time</label><input type="time" id="qlTime" data-f="time" /></div><div class="field"><label for="qlStrategy">Setup</label><input id="qlStrategy" data-f="strategy" placeholder="Breakout" /></div><div class="field"><label for="qlRr">Risk:reward</label><input id="qlRr" data-f="rr" placeholder="1:2" />${err('rr')}</div></div></div></details>
-    <details><summary>Rate the setup and your execution</summary><div><span class="lab">What was true before you entered?</span>${CHECKS.map(c => tick('checks', c)).join('')}<div class="field" style="margin-top:14px"><label for="qlPatience">Patience: <b id="qlPatienceVal"></b></label><input type="range" id="qlPatience" data-r="patience" min="0" max="100" step="5" /></div><div class="field"><label for="qlExit">Exit went to plan: <b id="qlExitVal"></b></label><input type="range" id="qlExit" data-r="exit" min="0" max="100" step="5" /></div></div></details>
-    <details><summary>Tell the full story</summary><div style="padding-bottom:16px"><div class="field"><label for="qlWhy">Why did you enter?</label><textarea id="qlWhy" data-f="why"></textarea></div><div class="field"><label for="qlFeeling">What were you feeling?</label><textarea id="qlFeeling" data-f="feeling"></textarea></div><span class="lab">Would you take it again?</span><div class="qlpair three">${pick('again', 'Yes', 'Yes')}${pick('again', 'No', 'No')}${pick('again', 'With changes', 'With changes')}</div></div></details>
-    <button type="button" id="submitTrade" class="btn-gold btn-cut full" style="margin-top:18px;min-height:54px;font-size:17px">Save trade</button><p id="submitMsg" class="soft" role="status" style="margin-top:8px"></p>
-  </div><aside class="preview panel" aria-label="Preview"><div class="pb"><h2>Where this trade lands</h2><p class="small soft" id="pvText" style="min-height:42px;margin-top:2px"></p><div class="eq" id="pvChart"></div><div id="pvWarn"></div></div></aside></div>`;
+    <details data-sec="prices"><summary>Prices, size and risk</summary><div>
+      <span class="lab">Direction</span><div class="qlpair" style="margin-bottom:16px">${pick('dir', 'long', 'Long')}${pick('dir', 'short', 'Short')}</div>
+      <div class="two">${nin('entry', 'Entry price', '2650')}${nin('exitPrice', 'Exit price', '2670')}${nin('stop', 'Stop loss, as first set', '2640')}${nin('target', 'Target', '2680')}</div>
+      <p class="small soft rline" id="qlR" aria-live="polite"></p>
+      <div class="two">${nin('size', 'Position size', '0.05')}${sel('unit', 'Counted in', UNITS)}${nin('riskPct', 'Risk you planned (%)', '1')}${inp('rr', 'Planned risk:reward', '1:2')}${nin('fee', 'Commission', '0')}${nin('funding', 'Swap or funding', '0')}</div>
+      <p class="small muted" style="margin:-6px 0 16px">Commission and swap in your account currency. Type what you paid as a positive number.</p>
+      <div class="two">${sel('market', 'Market', MARKETS)}${inp('account', 'Trading account', 'FTMO 10k', 'list="dlAcc"')}</div>${list('dlAcc', uniq('account'))}</div></details>
+    <details data-sec="shots"><summary>Screenshots and timing</summary><div>
+      <div class="shots">${SHOTS.map(([k, l]) => `<div class="slot" data-slot="${k}"><span class="lab">${l}</span><div class="ph2"></div><label class="up"><input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,image/avif" data-shot="${k}" ${k === 'main' ? 'id="imgInput"' : ''} /><span>Choose image</span></label></div>`).join('')}</div>${err('shots')}
+      <div class="two"><div class="field"><label for="qlDate">Entry date</label><input type="date" id="qlDate" data-f="date" />${err('date')}</div><div class="field"><label for="qlTime">Entry time</label><input type="time" id="qlTime" data-f="time" /></div><div class="field"><label for="qlXDate">Exit date</label><input type="date" id="qlXDate" data-f="exitDate" />${err('exitDate')}</div><div class="field"><label for="qlXTime">Exit time</label><input type="time" id="qlXTime" data-f="exitTime" /></div></div></div></details>
+    <details data-sec="setup"><summary>Setup and market</summary><div><div class="two">${inp('strategy', 'Setup', 'Breakout', 'list="dlSet"')}${sel('timeframe', 'Timeframe', FRAMES)}</div>${list('dlSet', uniq('strategy'))}${sel('structure', 'Market structure', STRUCTURE)}
+      <span class="lab">Quality of the setup</span><div class="qlpair four" style="margin-bottom:16px">${['A+', 'A', 'B', 'C'].map(x => pick('setupGrade', x, x)).join('')}</div>
+      <span class="lab">What was true before you entered?</span>${CHECKS.map(c => tick('checks', c)).join('')}<div class="mt14"></div>${area('why', 'Why did you enter?')}${area('exitWhy', 'Why did you get out there?', 'Target hit. Or: closed early at the London high.')}</div></details>
+    <details data-sec="mind"><summary>Mindset and execution</summary><div>
+      ${inp('feeling', 'Feeling before the entry', 'Calm', 'list="dlFeel"')}${inp('feelDuring', 'Feeling while it was open', 'Nervous', 'list="dlFeel"')}${inp('feelAfter', 'Feeling after the exit', 'Relieved', 'list="dlFeel"')}${list('dlFeel', ['Calm', 'Confident', 'Focused', 'Nervous', 'FOMO', 'Impatient', 'Frustrated', 'Angry', 'Greedy', 'Relieved', 'Bored', 'Tired'])}
+      <span class="lab">Confidence in this trade</span><div class="qlpair five" style="margin-bottom:16px">${[1, 2, 3, 4, 5].map(x => pick('confidence', String(x), x)).join('')}</div>
+      <span class="lab">Did you keep to your risk plan?</span><div class="qlpair" style="margin-bottom:16px">${pick('riskKept', 'yes', 'Yes')}${pick('riskKept', 'no', 'No', 'no')}</div>
+      <div class="field"><label for="qlPatience">Patience: <b id="qlPatienceVal"></b></label><input type="range" id="qlPatience" data-r="patience" min="0" max="100" step="5" /></div><div class="field"><label for="qlExit">Exit went to plan: <b id="qlExitVal"></b></label><input type="range" id="qlExit" data-r="exit" min="0" max="100" step="5" /></div>
+      <span class="lab">Would you take it again?</span><div class="qlpair three" style="margin-bottom:16px">${pick('again', 'Yes', 'Yes')}${pick('again', 'No', 'No')}${pick('again', 'With changes', 'With changes')}</div></div></details>
+    <button type="button" id="submitTrade" class="btn-gold btn-cut full" style="margin-top:18px;min-height:54px;font-size:17px">${edit ? 'Save changes' : 'Save trade'}</button><p id="submitMsg" class="soft" role="status" style="margin-top:8px"></p>
+  </div>${edit ? '' : '<aside class="preview panel" aria-label="Preview"><div class="pb"><h2>Where this trade lands</h2><p class="small soft" id="pvText" style="min-height:42px;margin-top:2px"></p><div class="eq" id="pvChart"></div><div id="pvWarn"></div></div></aside>'}</div>`;
   const $ = s => v.querySelector(s), $$ = s => v.querySelectorAll(s);
   const setErr = (k, t) => { const e = $(`[data-err="${k}"]`); if (e) e.textContent = t || ''; };
   const numPnl = () => parseFloat(String(d.pnl).replace(',', '.').replace(/[+\-−%\s]/g, ''));
+  const prices = () => ({ direction: d.dir, entry_price: numOf(d.entry), exit_price: numOf(d.exitPrice), stop_loss: numOf(d.stop), take_profit: numOf(d.target), risk_pct: numOf(d.riskPct) });
   let pvKey = null;
   function preview() {
+    const p = prices(), plan = Calc.plannedR(p), got = Calc.rMultiple({ ...p, risk_pct: null }), bad = Calc.priceProblem(p);
+    $('#qlR').innerHTML = bad ? `<span class="flag">${bad.text}</span>` : [plan && `Planned <b>1:${r2(plan)}</b>.`, got && `Ended at <b class="${wl(got.r)}">${rText(got.r)}</b>, where 1R is what you risked.`, got && d.result && ((d.result === 'win') !== (got.r >= 0)) && Math.abs(got.r) > .05 && `<span class="flag">These prices show a ${got.r > 0 ? 'win' : 'loss'}, but you chose ${d.result === 'win' ? 'Win' : 'Loss'}. Check both.</span>`].filter(Boolean).join(' ') || 'Choose a direction and add entry, stop and exit to see your R.';
+    if (edit) return;
     const n = numPnl(), ready = d.result && !isNaN(n), val = ready ? (d.result === 'loss' ? -n : n) : null, net = equityOf(myTrades).net;
     const key = [val, d.followed].join(); if (key === pvKey) return; pvKey = key;
     $('#pvText').textContent = ready ? `Your account change goes from ${pct(net)} to ${pct(((1 + net / 100) * (1 + val / 100) - 1) * 100)}.` : 'Choose win or loss and enter the % to see your next candle.';
-    const list = [...myTrades]; if (ready) list.push({ id: '_new', instrument: d.instrument || 'This trade', trade_date: '9999-12-31', trade_time: '', result: d.result, pnl_pct: val, emotional: d.followed === 'no' });
+    const l = [...myTrades]; if (ready) l.push({ id: '_new', instrument: d.instrument || 'This trade', trade_date: '9999-12-31', trade_time: '', result: d.result, pnl_pct: val, emotional: d.followed === 'no' });
     const box = $('#pvChart'); box.replaceWith(Object.assign(document.createElement('div'), { className: 'eq', id: 'pvChart' }));
-    if (list.length) { equityCandles($('#pvChart'), list, { height: 260 }); $('#pvChart').style.pointerEvents = 'none'; }
-    $('#pvWarn').innerHTML = ready && val < -RISK_LIMIT_PCT ? `<p class="flag" style="margin-top:10px">This loss is bigger than ${RISK_LIMIT_PCT}% of your account, so it lowers your rank score. Use the position calculator before the next one.</p>` : '';
+    if (l.length) { equityCandles($('#pvChart'), l, { height: 260 }); $('#pvChart').style.pointerEvents = 'none'; }
+    const cap = (state.rules && state.rules.risk_per_trade) || RISK_LIMIT_PCT;
+    $('#pvWarn').innerHTML = ready && val < -cap ? `<p class="flag" style="margin-top:10px">This loss is bigger than ${cap}% of your account${cap === RISK_LIMIT_PCT || val < -RISK_LIMIT_PCT ? ', so it lowers your rank score' : ', the limit you set'}. Use the position calculator before the next one.</p>` : '';
   }
   function paint() {
     $$('[data-group]').forEach(b => b.setAttribute('aria-pressed', String(d[b.dataset.group] === b.dataset.value)));
@@ -401,57 +458,65 @@ function renderLogForm(v, myTrades) {
     $('#qlPatienceVal').textContent = d.patience == null ? 'not rated' : d.patience; $('#qlExitVal').textContent = d.exit == null ? 'not rated' : d.exit;
     preview();
   }
-  $$('[data-f]').forEach(el => { el.value = d[el.dataset.f] || ''; el.oninput = () => { d[el.dataset.f] = el.value; setErr(el.dataset.f); saveDraft(); paint(); }; });
+  // Known instruments fill in their market and unit, until the trader chooses something else
+  function guess() { const i = Calc.instrument(d.instrument); if (!i) return; [['market', i.type], ['unit', i.unit]].forEach(([k, x]) => { if (!d[k] || d['_' + k]) { d[k] = x; d['_' + k] = true; $(`[data-f="${k}"]`).value = x; } }); }
+  $$('[data-f]').forEach(el => { el.value = d[el.dataset.f] == null ? '' : d[el.dataset.f]; el.oninput = () => { const k = el.dataset.f; d[k] = el.value; if (k === 'market' || k === 'unit') d['_' + k] = false; if (k === 'instrument') guess(); setErr(k); saveDraft(); paint(); }; });
   $$('[data-r]').forEach(el => { el.value = d[el.dataset.r] == null ? 50 : d[el.dataset.r]; el.oninput = () => { d[el.dataset.r] = parseInt(el.value, 10); saveDraft(); paint(); }; });
-  $$('[data-group]').forEach(b => { b.onclick = () => { d[b.dataset.group] = b.dataset.value; if (b.dataset.group === 'followed' && b.dataset.value === 'yes') d.violations = []; setErr(b.dataset.group); saveDraft(); paint(); }; });
-  $$('[data-multi]').forEach(b => { b.onclick = () => { const l = d[b.dataset.multi], x = b.dataset.value; d[b.dataset.multi] = l.includes(x) ? l.filter(y => y !== x) : [...l, x]; saveDraft(); paint(); }; });
-  $$('[data-pair]').forEach(b => { b.onclick = () => { d.instrument = b.dataset.pair; $('#qlInstrument').value = d.instrument; setErr('instrument'); saveDraft(); paint(); }; });
+  const MUST = ['result', 'followed'];   // the other choices can be cleared by pressing them again
+  $$('[data-group]').forEach(b => { b.onclick = () => { const g = b.dataset.group, x = b.dataset.value; d[g] = d[g] === x && !MUST.includes(g) ? null : x; if (g === 'followed' && x === 'yes') d.violations = []; setErr(g); saveDraft(); paint(); }; });
+  $$('[data-multi]').forEach(b => { b.onclick = () => { const l = d[b.dataset.multi], x = b.dataset.value; d[b.dataset.multi] = l.includes(x) ? l.filter(y => y !== x) : [...l, x]; if (b.dataset.multi === 'checks') d.oldScore = null; saveDraft(); paint(); }; });
+  $$('[data-pair]').forEach(b => { b.onclick = () => { d.instrument = b.dataset.pair; $('#qlInstrument').value = d.instrument; guess(); setErr('instrument'); saveDraft(); paint(); }; });
   if ($('#qlClear')) $('#qlClear').onclick = e => { e.preventDefault(); clearDraft(); renderLogForm(v, myTrades); };
-  $('#imgInput').onchange = e => {
-    const f = e.target.files[0], w = $('#imgPreviewWrap'); state.imgFile = null; w.innerHTML = ''; if (!f) return;
-    if (!/^image\//.test(f.type)) { w.innerHTML = '<p class="err">That file is not an image.</p>'; return; }
-    state.imgFile = f; const im = new Image(); im.className = 'shot'; im.alt = 'Your chart screenshot'; im.src = URL.createObjectURL(f); w.appendChild(im);
-  };
-  paint();
+  if ($('#qlCancel')) $('#qlCancel').onclick = () => go('mine');
+  function slot(k) {
+    const s = $(`[data-slot="${k}"]`), box = s.querySelector('.ph2'), url = files[k] ? URL.createObjectURL(files[k]) : safeImg(d.urls[k]);
+    box.innerHTML = url ? `<img class="shot" alt="" src="${url}" /><button type="button" class="btn-plain small">Remove</button>` : ic('camera'); s.querySelector('.up span').textContent = url ? 'Change image' : 'Choose image';
+    if (url) box.querySelector('button').onclick = () => { delete files[k]; delete d.urls[k]; s.querySelector('input').value = ''; slot(k); };
+  }
+  $$('[data-shot]').forEach(i => { i.onchange = e => { const f = e.target.files[0]; setErr('shots'); if (!f) return; if (!/^image\//.test(f.type)) { setErr('shots', 'That file is not an image.'); i.value = ''; return; } files[i.dataset.shot] = f; slot(i.dataset.shot); }; });
+  SHOTS.forEach(([k]) => slot(k)); if (from) { guess(); $('[data-sec=prices]').open = true; } paint();
 
   function validate() {
-    const n = numPnl(), raw = String(d.pnl).trim();
+    const n = numPnl(), raw = String(d.pnl).trim(), bad = Calc.priceProblem(prices()), key = { entry_price: 'entry', stop_loss: 'stop', take_profit: 'target' };
+    const pos = k => !String(d[k]).trim() || numOf(d[k]) > 0 ? '' : 'Use a number above 0.', any = k => !String(d[k]).trim() || numOf(d[k]) != null ? '' : 'Use a number.';
     const errs = {
       instrument: d.instrument.trim() ? '' : 'Add the pair or coin you traded.',
       result: d.result ? '' : 'Choose win or loss.',
       pnl: !/^[+\-−]?\s*\d*[.,]?\d+\s*%?$/.test(raw) ? 'Enter the % change to your account, like 1.5.' : d.result === 'win' && /^[\-−]/.test(raw) ? 'You chose Win but typed a negative number.' : n > 100 && d.result === 'loss' ? 'A loss can\'t be more than 100% of the account.' : '',
       followed: d.followed ? '' : 'Choose yes or no. An honest no helps you more than a yes.',
       lesson: d.lesson.trim() ? '' : 'Write one short sentence.',
+      entry: pos('entry'), exitPrice: pos('exitPrice'), stop: pos('stop'), target: pos('target'), size: pos('size'), fee: any('fee'), funding: any('funding'),
+      riskPct: pos('riskPct') || (numOf(d.riskPct) > 100 ? 'Risk is a % of the account, so 100 at most.' : ''),
+      rr: !d.rr.trim() || /^\d+(\.\d+)?\s*:\s*\d+(\.\d+)?$/.test(d.rr.trim()) ? '' : 'Use the format 1:2.',
       date: !d.date ? 'Add the date.' : d.date > localISODate() ? 'This date is in the future.' : '',
-      rr: !d.rr.trim() || /^\d+(\.\d+)?\s*:\s*\d+(\.\d+)?$/.test(d.rr.trim()) ? '' : 'Use the format 1:2.'
+      exitDate: d.exitDate && d.date && (d.exitDate < d.date || (d.exitDate === d.date && d.exitTime && d.time && d.exitTime < d.time)) ? 'The exit is before the entry.' : d.exitDate > localISODate() ? 'This date is in the future.' : ''
     };
+    if (bad && !errs[key[bad.field]]) errs[key[bad.field]] = bad.text;
     Object.keys(errs).forEach(k => setErr(k, errs[k]));
-    const bad = Object.keys(errs).find(k => errs[k]);
-    if (bad) { const el = $(`[data-err="${bad}"]`), box = el.closest('details'); if (box) box.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'center' }); return null; }
+    const first = Object.keys(errs).find(k => errs[k]);
+    if (first) { const el = $(`[data-err="${first}"]`), box = el.closest('details'); if (box) box.open = true; el.scrollIntoView({ behavior: 'smooth', block: 'center' }); return null; }
     return d.result === 'loss' ? -n || 0 : n;
   }
   const btn = $('#submitTrade');
   btn.onclick = async () => {
-    const msg = $('#submitMsg'), signed = validate();
-    if (signed === null) { msg.textContent = 'A few answers are missing above.'; return; }
-    btn.disabled = true; msg.textContent = 'Saving…';
+    const msg = $('#submitMsg'), change = validate();
+    if (change === null) { msg.textContent = 'Check the answers marked above.'; return; }
+    btn.disabled = true; msg.textContent = Object.keys(files).length ? 'Sending your screenshots…' : 'Saving…';
     const fail = t => { btn.disabled = false; msg.textContent = t; };
-    let url = null;
-    if (state.imgFile) {
-      const ext = (state.imgFile.name.split('.').pop() || 'png').replace(/[^a-z0-9]/gi, ''); await ensureMyId();
-      if (!state.myId) return fail('No connection right now. Your answers are still here, so try again in a moment.');
-      const path = `${state.myId}/${crypto.randomUUID()}.${ext}`;
-      const { error } = await sb.storage.from('trade-screenshots').upload(path, state.imgFile);
-      if (error) return fail('The screenshot did not upload, so the trade is not saved yet. Try again, or remove the image.');
-      url = sb.storage.from('trade-screenshots').getPublicUrl(path).data.publicUrl;
-    }
-    const text = x => (x && x.trim()) || null;
-    const payload = { trader_code: state.currentCode, trade_date: d.date, trade_time: d.time || '00:00', instrument: d.instrument.trim().toUpperCase(), strategy: text(d.strategy), risk_reward: d.rr.trim().replace(/\s/g, '') || null, result: d.result, pnl_pct: signed, emotional: d.followed === 'no', notes: text(d.why), story_why: text(d.why), story_feeling: text(d.feeling), story_again: d.again, story_lesson: text(d.lesson), screenshot_url: url,
-      setup_score: d.checks.length ? Math.round(d.checks.length / CHECKS.length * 100) : null, rule_violations: d.violations, q_patience: d.patience, q_exit: d.exit };
-    const { error } = await sb.rpc('add_trade', { p_code: state.currentCode, p_trade: payload });
-    if (error) { console.error(error); return fail('The trade did not save. Your answers are still here, so check your connection and try again.'); }
-    clearDraft(); if (payload.result === 'win') playWinChime();
-    state.tab = 'today'; state.cal = null; scrollTo(0, 0); toast('Trade saved'); renderDashboard();
+    for (const k of Object.keys(files)) { const r = await uploadShot(files[k]); if (r.error) return fail(r.error + ' The trade is not saved yet.'); d.urls[k] = r.url; delete files[k]; }
+    msg.textContent = 'Saving…';
+    const text = x => (x && String(x).trim()) || null, plan = Calc.plannedR(prices()), { main, ...shots } = d.urls;
+    const payload = { trade_date: d.date, trade_time: d.time || '00:00', instrument: d.instrument.trim().toUpperCase(), strategy: text(d.strategy), risk_reward: d.rr.trim().replace(/\s/g, '') || (plan ? '1:' + r2(plan) : null), result: d.result, pnl_pct: change, emotional: d.followed === 'no', rule_violations: d.violations,
+      notes: text(d.why), story_why: text(d.why), story_feeling: text(d.feeling), story_again: d.again, story_lesson: text(d.lesson), screenshot_url: main || null, shots: Object.keys(shots).length ? shots : null,
+      setup_score: d.checks.length ? Math.round(d.checks.length / CHECKS.length * 100) : d.oldScore == null ? null : d.oldScore, confluences: d.checks.length ? d.checks : null, q_patience: d.patience, q_exit: d.exit,
+      account: text(d.account), asset_class: d.market || null, direction: d.dir, entry_price: numOf(d.entry), exit_price: numOf(d.exitPrice), stop_loss: numOf(d.stop), take_profit: numOf(d.target), position_size: numOf(d.size), size_unit: numOf(d.size) ? d.unit || null : null, risk_pct: numOf(d.riskPct), commission: numOf(d.fee), funding: numOf(d.funding),
+      exit_date: d.exitDate || null, exit_time: d.exitDate && d.exitTime ? d.exitTime : null, timeframe: d.timeframe || null, structure: d.structure || null, setup_grade: d.setupGrade, exit_reason: text(d.exitWhy), feel_during: text(d.feelDuring), feel_after: text(d.feelAfter), confidence: d.confidence ? +d.confidence : null, risk_kept: d.riskKept == null ? null : d.riskKept === 'yes' };
+    const { error } = edit ? await sb.rpc('update_trade', { p_code: state.currentCode, p_id: edit.id, p_patch: payload }) : await sb.rpc('add_trade', { p_code: state.currentCode, p_trade: { id: d.id, ...payload } });
+    if (error) { console.error(error); return fail(`The ${edit ? 'changes' : 'trade'} did not save. Your answers are still here, so check your connection and try again.`); }
+    if (d.posId) { const r = await sb.rpc('remove_position', { p_code: state.currentCode, p_id: d.posId }); if (r.error) toast('Trade saved. The open position is still listed, so remove it in the Risk center.'); }
+    if (!edit) { clearDraft(); if (payload.result === 'win') playWinChime(); }
+    const was = edit && edit.id; state.edit = state.fromPos = null; state.cal = null; state.tab = was ? 'mine' : 'today'; scrollTo(0, 0); if (!d.posId || !document.querySelector('.saved')) toast(was ? 'Changes saved' : 'Trade saved');
+    await renderDashboard(); if (was) { const t = state.mine.find(x => x.id === was); if (t && state.tab === 'mine') openTradeDetail(t); }
   };
 }
 // ===================== Intelligence =====================
@@ -477,7 +542,7 @@ function renderPerf(v) {
   if (l) { drawChart(v, l); const a = analyse(l); if (a.winRateData.length) trendLine(v.querySelector('#cWin'), a.winRateData, 'Win rate'); }
 }
 function renderRiskPage(v) {
-  const l = anaPage(v, 'risk', 'Risk', 'Protect the account first. Growth comes second.', 2, list => {
+  const l = anaPage(v, 'risk', 'Risk analytics', 'Protect the account first. Growth comes second.', 2, list => {
     const c = Calc.curve(list), s = Calc.stats(list), losses = list.filter(t => pnlOf(t) < 0), over = losses.filter(t => -pnlOf(t) > RISK_LIMIT_PCT), days = Calc.byDay(list), worst = days.slice().sort((a, b) => a.net - b.net)[0], kept = losses.length ? Math.round((losses.length - over.length) / losses.length * 100) : 100;
     const need = c.dd > 0.004 ? c.dd / (100 - c.dd) * 100 : 0, f = (a, b, n, k) => `<div class="m"><span>${a}</span><b class="${k || ''}">${b}</b><small>${n}</small></div>`;
     return `<div class="stack"><section class="panel metrics">${f('Max drawdown', c.maxDD > 0.004 ? '\u2212' + r1(c.maxDD) + '%' : '0%', 'deepest drop from a high', 'down')}${f('Drawdown now', c.dd > 0.004 ? '\u2212' + r1(c.dd) + '%' : '0%', need ? `needs +${r1(need)}% to recover` : 'at your high point')}${f('Biggest loss', s.worst < 0 ? pct(s.worst) : '\u2013', 'on one trade', s.worst < -RISK_LIMIT_PCT ? 'down' : '')}${f('Worst day', worst.net < 0 ? pct(r1(worst.net)) : '\u2013', worst.net < 0 ? niceDate(worst.key, { day: 'numeric', month: 'short' }) : 'no losing day')}${f('Losses in a row', s.longestLoss, 'longest run')}${f(`Losses within ${RISK_LIMIT_PCT}%`, kept + '%', `${losses.length - over.length} of ${losses.length}`)}</section>
@@ -731,24 +796,105 @@ function analyse(trades) {
 }
 
 // ===================== Position size =====================
-const LOT = { forex: 100000, gold: 100 };
-function renderRiskCalc(v) {
-  const s = state.calc = state.calc || { acc: '', risk: '1', entry: '', stop: '', type: 'forex' };
-  const f = (k, l, ph, step) => `<div class="field"><label for="c_${k}">${l}</label><input type="number" id="c_${k}" data-k="${k}" inputmode="decimal" step="${step || 'any'}" placeholder="${ph}" value="${esc(s[k])}" /></div>`;
-  v.innerHTML = `<div class="pagehead"><div><h1>Position calculator</h1><p>Decide what you can lose first. The size follows.</p></div></div><div class="cols even"><section class="panel pb"><div class="two">${f('acc', 'Account size ($)', '1000')}${f('risk', 'Risk on this trade (%)', '1', '0.1')}${f('entry', 'Entry price', '1.0850')}${f('stop', 'Stop loss price', '1.0800')}</div><div class="field" style="margin-bottom:0"><label for="c_type">Instrument</label><select id="c_type" data-k="type"><option value="forex" ${s.type === 'forex' ? 'selected' : ''}>Forex pair quoted in USD, like EUR/USD</option><option value="gold" ${s.type === 'gold' ? 'selected' : ''}>Gold, XAU/USD</option><option value="crypto" ${s.type === 'crypto' ? 'selected' : ''}>Crypto or stocks, in units</option></select></div></section><section class="panel pb" id="calcResult" aria-live="polite"></section></div>${RISK_LINE}`;
-  const out = v.querySelector('#calcResult');
-  const calc = () => {
-    const acc = parseFloat(s.acc), risk = parseFloat(s.risk), en = parseFloat(s.entry), st = parseFloat(s.stop);
-    if (!(acc > 0) || !(risk > 0) || !(en > 0) || !(st > 0)) { out.innerHTML = '<h2>Your size appears here</h2><p class="soft" style="margin-top:4px">Fill in all four numbers.</p>'; return; }
-    if (en === st) { out.innerHTML = '<h2>Entry and stop are the same</h2><p class="soft" style="margin-top:4px">Set a stop loss at a different price.</p>'; return; }
-    const r = Calc.positionSize({ balance: acc, riskPct: risk, entry: en, stop: st, contract: LOT[s.type] }), { money, units: size } = r;
-    out.innerHTML = `<p class="soft">Position size for a ${en > st ? 'long' : 'short'}</p><p style="font-size:42px;font-weight:600;line-height:1.15;font-stretch:90%" class="win">${s.type !== 'crypto' ? `${r.lots.toFixed(2)} lots` : size.toLocaleString('en-US', { maximumFractionDigits: 4 })}</p><p class="small muted">${s.type === 'forex' ? `${Math.round(size).toLocaleString()} units. One standard lot is 100,000.` : s.type === 'gold' ? `${r2(size)} ounces. One standard lot is 100. Some brokers differ, so check yours.` : 'units'}</p><dl class="facts" style="margin-top:16px"><div><dt>If the stop is hit, you lose</dt><dd>${usd(money)}</dd></div><div><dt>Distance to the stop</dt><dd>${r2(r.distancePct)}%</dd></div></dl>${risk > RISK_LIMIT_PCT ? `<p class="flag" style="margin-top:14px">${risk}% is above the ${RISK_LIMIT_PCT}% limit your risk score uses.</p>` : ''}`;
+// ===================== Risk center =====================
+const RULE_FIELDS = [['risk_per_trade', 'Most to risk on one trade (%)', '1'], ['daily_loss', 'Stop for the day at (%)', '3'], ['weekly_loss', 'Stop for the week at (%)', '6'], ['max_drawdown', 'Deepest drawdown allowed (%)', '10'], ['max_open_risk', 'Most open risk at once (%)', '3'], ['max_trades', 'Most trades in a day', '3'], ['min_rr', 'Smallest risk:reward, 1 to', '2']];
+const big = x => Number(x).toLocaleString('en-US', { maximumFractionDigits: 8 });
+// Live price, only for the coins the app already has real prices for
+function priceOf(symbol) { const i = Calc.instrument(symbol), c = i && i.type === 'crypto' && _pxState === 'ok' && (_cryptoPrices || []).find(x => x.symbol === i.base); return c ? c.price : null; }
+function renderRiskCenter(v) {
+  const today = localISODate(), trades = state.mine, again = () => { if (state.tab === 'rmc') renderRiskCenter(v); }, rules = state.rules || {}, s = riskNow(trades, today), cap = state.capital, eq = cap * (1 + Calc.curve(trades).net / 100), none = !Object.values(rules).some(x => x > 0);
+  if (!state.deskOk) { v.innerHTML = '<div class="pagehead"><h1>Risk center</h1></div><div class="noshot tall"><h2>Your risk rules didn\'t load</h2><p>They are still saved. Check your connection and try again.</p><button id="rcRetry">Try again</button></div>'; v.querySelector('#rcRetry').onclick = renderDashboard; return; }
+  const money = p => cap ? `, ${usd(eq * p / 100)}` : '';
+  const gauge = (label, x, unit, note) => `<div class="gz ${x.level || ''}"><div class="between"><span>${label}</span><b class="num">${unit ? r1(x.used) + unit : x.used}${x.max ? ` <small>of ${r1(x.max)}${unit}</small>` : ''}</b></div><div class="bar"><i style="width:${x.max ? Math.min(100, x.used / x.max * 100) : 0}%"></i></div><p class="small muted">${x.max ? note : 'No limit set yet'}</p></div>`;
+  const left = (x, u) => x.level === 'over' ? 'Limit reached' : `${u === '%' ? r1(x.max - x.used) + '% left' + money(x.max - x.used) : plural(x.max - x.used, 'trade') + ' left'}`;
+  const breaks = Calc.ruleBreaks(trades, rules, prefs.week), from = new Date(); from.setDate(from.getDate() - 29); const recent = Object.values(Calc.groupBy(breaks.filter(b => b.t.trade_date >= localISODate(from)).map(b => ({ ...b, trade_date: b.t.trade_date })), b => b.t.id)).map(l => ({ t: l[0].t, text: l.map(x => x.text).join(' ') }));
+  const pos = p => { const px = priceOf(p.instrument), r = px && Calc.rMultiple({ direction: p.direction, entry_price: p.entry_price, stop_loss: p.stop_loss, exit_price: px }); return `<div class="op"><div class="between"><div><b>${esc(p.instrument)}</b> <span class="${p.direction === 'long' ? 'up' : 'down'}">${p.direction}</span><p class="small muted">${[p.entry_price && `in at ${big(p.entry_price)}`, p.stop_loss && `stop ${big(p.stop_loss)}`, p.take_profit && `target ${big(p.take_profit)}`, p.position_size && `${+p.position_size} ${p.size_unit || ''}`, p.account && esc(p.account)].filter(Boolean).join(', ') || `opened ${niceDate(p.opened_on, { day: 'numeric', month: 'short' })}`}</p>${px ? `<p class="small soft">CoinGecko $${formatPrice(px)}${r ? `, <span class="${wl(r.r)}">${rText(r.r)}</span> right now` : ''}</p>` : ''}</div><div style="text-align:right"><b class="num" style="font-size:19px">${r1(+p.risk_pct)}%</b><p class="small muted">at risk${money(+p.risk_pct)}</p></div></div><div class="acts"><button data-close-pos="${esc(p.id)}">Close and log</button>${+p.risk_pct > 0 ? `<button class="btn-plain small" data-safe="${esc(p.id)}">Stop is at entry</button>` : '<span class="tag ok">No risk left</span>'}<button class="btn-plain small" data-drop="${esc(p.id)}">Remove</button></div></div>`; };
+  const f = (id, l, ph, x) => `<div class="field"><label for="${id}">${l}</label><input id="${id}" placeholder="${ph}" autocomplete="off" ${x || 'inputmode="decimal"'} /></div>`;
+  v.innerHTML = `<div class="pagehead"><div><h1>Risk center</h1><p>Your limits, and how much of them you have used. This page never places or closes a trade.</p></div><button data-go="calc">${ic('calc', 's')}Size a position</button></div>${riskNotice(today, trades)}
+  <div class="cols"><div class="stack">
+    <section class="panel pb"><div class="between"><h2>Right now</h2><span class="small soft">${cap ? `Equity ${usd(eq)}` : '<button class="linkish" data-go="profile">Add your balance to see dollars</button>'}</span></div><div class="gauges">
+      ${gauge('Lost today', s.day, '%', left(s.day, '%'))}${gauge('Trades today', s.trades, '', s.trades.max ? (s.trades.used >= s.trades.max ? 'Limit reached' : left(s.trades)) : '')}${gauge('Lost this week', s.week, '%', left(s.week, '%'))}${gauge('Open risk', s.open, '%', left(s.open, '%'))}${gauge('Below your high', s.drawdown, '%', left(s.drawdown, '%'))}
+      <div class="gz"><div class="between"><span>If every stop is hit</span><b class="num">${r1(s.worst) > 0 ? '\u2212' : ''}${r1(s.worst)}%</b></div><p class="small muted" style="margin-top:10px">Today's loss plus all open risk${money(s.worst)}</p></div></div></section>
+    <section class="panel"><div class="ph"><h2>Open positions</h2><span class="small soft">${state.open.length || ''}</span></div>${state.open.length ? `<div class="rows mt6">${state.open.map(pos).join('')}</div>` : '<p class="muted padx py">None recorded. Add a trade while it is open, so its risk is counted here.</p>'}
+      <details class="padx" id="opAdd"><summary>Add an open position</summary><div><div class="two">${f('opI', 'Pair', 'XAU/USD', 'autocapitalize="characters"')}<div class="field"><label for="opD">Direction</label><select id="opD"><option value="long">Long</option><option value="short">Short</option></select></div>${f('opE', 'Entry price', '2650')}${f('opS', 'Stop loss', '2640')}${f('opT', 'Target', '2680')}${f('opR', 'Risk (% of account)', rules.risk_per_trade || '1')}</div><p id="opMsg" class="err" role="status"></p><button id="opSave" class="btn-gold full">Add position</button></div></details></section>
+    <section class="panel"><div class="ph"><h2>Trades outside your rules</h2><span class="small soft">last 30 days</span></div>${none ? '<p class="muted padx py">Set your rules first. Then every trade that breaks one is listed here.</p>' : recent.length ? `<div class="rows mt6">${recent.slice(0, 12).map(b => `<button class="tl wrapc" data-trade="${esc(b.t.id)}"><i class="cd ${pnlOf(b.t) > 0 ? 'w' : 'l'}"></i><span class="a">${esc(b.t.instrument || 'Trade')}</span><span class="b num ${wl(pnlOf(b.t))}">${pct(pnlOf(b.t))}</span><span class="c">${niceDate(b.t.trade_date, { day: 'numeric', month: 'short' })}: ${b.text}</span></button>`).join('')}</div>${recent.length > 12 ? `<p class="small muted padx py">And ${recent.length - 12} more.</p>` : ''}` : '<p class="muted padx py">None. Every recorded trade kept to your limits.</p>'}</section>
+  </div>
+  <section class="panel pb"><h2>Your rules</h2><p class="small soft cardnote">You get a warning at 80% of a limit, and again when you reach it. Leave one empty to switch it off.</p>${RULE_FIELDS.map(([k, l, ph]) => `<div class="rulef"><label for="rr_${k}">${l}</label><input id="rr_${k}" data-rule="${k}" inputmode="decimal" autocomplete="off" placeholder="${ph}" value="${rules[k] == null ? '' : +rules[k]}" /></div>`).join('')}<button id="rrSave" class="btn-gold full mt14">Save my rules</button><p id="rrMsg" class="err" role="status"></p><p class="small muted mt6">The grey numbers are examples, not advice. Agree on yours with your mentor. Your rank score still uses ${RISK_LIMIT_PCT}% per loss for everyone.</p></section></div>${RISK_LINE}`;
+  const $ = q => v.querySelector(q), byId = id => state.open.find(p => p.id === id);
+  bindRows(v, trades);
+  $('#rrSave').onclick = async () => {
+    const out = {}, msg = $('#rrMsg'), b = $('#rrSave'); msg.textContent = '';
+    for (const [k, l] of RULE_FIELDS) { const raw = $(`[data-rule="${k}"]`).value.trim(), n = numOf(raw); if (!raw) { out[k] = null; continue; } if (!(n > 0) || n > (k === 'max_trades' ? 500 : 100) || (k === 'max_trades' && n % 1)) { msg.textContent = `Check "${l}".`; $(`[data-rule="${k}"]`).focus(); return; } out[k] = n; }
+    if (out.risk_per_trade && out.daily_loss && out.risk_per_trade > out.daily_loss) { msg.textContent = 'One trade can lose more than your whole day allows. Lower the first number or raise the second.'; return; }
+    b.disabled = true; const { error } = await sb.rpc('save_risk_rules', { p_code: state.currentCode, p_rules: out }); b.disabled = false;
+    if (error) { msg.textContent = 'That didn\'t save. Check your connection and try again.'; return; }
+    state.rules = out; toast('Rules saved'); again();
   };
+  $('#opSave').onclick = async () => {
+    const x = i => $(i).value.trim(), msg = $('#opMsg'), p = { instrument: x('#opI').toUpperCase(), direction: $('#opD').value, entry_price: numOf(x('#opE')), stop_loss: numOf(x('#opS')), take_profit: numOf(x('#opT')), risk_pct: numOf(x('#opR')) }, bad = Calc.priceProblem(p);
+    if (!p.instrument) { msg.textContent = 'Add the pair.'; return; } if (!(p.risk_pct >= 0 && p.risk_pct <= 100)) { msg.textContent = 'Add the risk as a % of your account.'; return; } if (bad) { msg.textContent = bad.text; return; }
+    await openPosition(p, $('#opSave'), msg, again);
+  };
+  v.querySelectorAll('[data-close-pos]').forEach(b => { b.onclick = () => { state.fromPos = byId(b.dataset.closePos); go('log'); }; });
+  v.querySelectorAll('[data-safe]').forEach(b => { b.onclick = async () => { const p = byId(b.dataset.safe), patch = { id: p.id, risk_pct: 0 }; b.disabled = true; const { error } = await sb.rpc('save_position', { p_code: state.currentCode, p_position: patch }); if (error) { b.disabled = false; toast('That didn\'t save. Try again.'); return; } p.risk_pct = 0; again(); }; });
+  v.querySelectorAll('[data-drop]').forEach(b => { b.onclick = async () => { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Remove without logging?'; b.classList.add('flag'); setTimeout(() => { if (b.isConnected) { b.dataset.sure = ''; b.textContent = 'Remove'; b.classList.remove('flag'); } }, 4000); return; } const { error } = await sb.rpc('remove_position', { p_code: state.currentCode, p_id: b.dataset.drop }); if (error) { toast('That didn\'t save. Try again.'); return; } state.open = state.open.filter(p => p.id !== b.dataset.drop); again(); }; });
+}
+async function openPosition(p, btn, msg, done) {
+  p = { ...p, opened_on: localISODate(), opened_at: localHHMM() }; msg.textContent = ''; btn.disabled = true;
+  const { data, error } = await sb.rpc('save_position', { p_code: state.currentCode, p_position: p }); btn.disabled = false;
+  if (error) { msg.textContent = 'That didn\'t save. Check your connection and try again.'; return; }
+  state.open = [...state.open, { ...p, id: data }]; toast('Position added'); done();
+}
+
+// ===================== Position calculator =====================
+const ACC_CCY = ['USD', 'EUR', 'GBP', 'AUD', 'JPY', 'SGD', 'PHP'];
+function renderRiskCalc(v) {
+  const eq = state.capital ? r2(state.capital * (1 + Calc.curve(state.mine).net / 100)) : '', rule = (state.rules || {}).risk_per_trade;
+  const s = state.calc = state.calc || { sym: '', ccy: 'USD', acc: String(eq), risk: String(rule || 1), entry: '', stop: '', target: '', lev: '', contract: '', rate: '' };
+  const f = (k, l, ph, x) => `<div class="field"><label for="c_${k}">${l}</label><input id="c_${k}" data-k="${k}" ${x || 'inputmode="decimal"'} autocomplete="off" placeholder="${ph}" value="${esc(s[k])}" /></div>`;
+  v.innerHTML = `<div class="pagehead"><div><h1>Position calculator</h1><p>Decide what you can lose first. The size follows.</p></div></div><div class="cols even"><section class="panel pb">
+    <div class="field"><label for="c_sym">Pair, coin or index</label><input id="c_sym" data-k="sym" list="dlSym" autocapitalize="characters" autocomplete="off" placeholder="XAU/USD" value="${esc(s.sym)}" /><datalist id="dlSym">${['EUR/USD', 'GBP/USD', 'USD/JPY', 'AUD/USD', 'USD/CAD', 'USD/CHF', 'NZD/USD', 'EUR/GBP', 'EUR/JPY', 'GBP/JPY', 'XAU/USD', 'XAG/USD', 'USOIL', 'NAS100', 'US30', 'US500', 'GER40', 'UK100', 'JP225', 'BTC/USDT', 'ETH/USDT', 'SOL/USDT'].map(x => `<option value="${x}"></option>`).join('')}</datalist><p class="small muted mt6" id="cSpec"></p></div>
+    <div class="two">${f('acc', 'Account size now', '1000')}<div class="field"><label for="c_ccy">Account currency</label><select id="c_ccy" data-k="ccy">${ACC_CCY.map(c => `<option ${s.ccy === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>${f('risk', 'Risk on this trade (%)', '1')}${f('lev', 'Leverage, if any', '100')}${f('entry', 'Entry price', '2650')}${f('stop', 'Stop loss price', '2640')}${f('target', 'Target price, if any', '2680')}<div class="field" id="cCon"><label for="c_contract">Units in one lot</label><input id="c_contract" data-k="contract" inputmode="decimal" autocomplete="off" value="${esc(s.contract)}" /></div></div>
+    <div class="field" id="cRateBox" hidden><label for="c_rate" id="cRateL"></label><input id="c_rate" data-k="rate" inputmode="decimal" autocomplete="off" value="${esc(s.rate)}" /><p class="small muted mt6" id="cRateN"></p></div></section>
+    <section class="panel pb" id="calcResult" aria-live="polite"></section></div>${RISK_LINE}`;
+  const $ = q => v.querySelector(q), out = $('#calcResult');
+  let rate = null, need = '', ask = 0;
+  const say = (h, p) => { out.innerHTML = `<h2>${h}</h2><p class="soft" style="margin-top:4px">${p}</p>`; };
+  const cash = n => s.ccy === 'USD' ? usd(n) : `${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${s.ccy}`;
+  // What 1 unit of the quote currency is worth in the account currency
+  function findRate(i) {
+    const q = i.quote, pair = i.base === s.ccy && q !== s.ccy, k = q + s.ccy;
+    if (q === s.ccy) { need = ''; rate = { rate: 1 }; } else if (pair) { need = ''; const e = numOf(s.entry); rate = e > 0 ? { rate: 1 / e } : null; }
+    else if (need !== k) { need = k; rate = null; s.rate = ''; $('#c_rate').value = ''; const me = ++ask; fxRate(q, s.ccy).then(r => { if (me !== ask || !$('#c_rate')) return; if (!s.rate && r) { rate = r; s.rate = String(+r.rate.toPrecision(6)); $('#c_rate').value = s.rate; } $('#cRateN').textContent = r ? `European Central Bank rate from ${niceDate(r.date)}. Change it if your broker shows another.` : 'The rate did not load. Type the one your broker shows.'; calc(); }); }
+    else rate = numOf(s.rate) > 0 ? { rate: numOf(s.rate) } : null;
+    $('#cRateBox').hidden = !need; if (need) $('#cRateL').textContent = `1 ${q} in ${s.ccy}`;
+  }
+  function calc() {
+    const i = Calc.instrument(s.sym), spec = $('#cSpec');
+    $('#cCon').hidden = !i || i.type === 'crypto';
+    if (!i) { $('#cRateBox').hidden = true; need = ''; spec.textContent = s.sym.trim() ? 'This one is not known here, so no size is worked out. Try a name like EUR/USD, XAU/USD, NAS100 or BTC/USDT.' : ''; say('Your size appears here', 'Choose what you are trading, then fill in your account, entry and stop.'); return; }
+    if (s.specOf !== s.sym) { s.specOf = s.sym; s.contract = String(i.contract); $('#c_contract').value = s.contract; }
+    spec.innerHTML = i.type === 'forex' ? 'Forex. One standard lot is 100,000 units.' : i.type === 'crypto' ? `Crypto, sized in coins.${/USDT|USDC/.test(s.sym.toUpperCase()) ? ' A stablecoin dollar is counted as 1 US dollar.' : ''}` : i.check ? '<span class="flag">Brokers use different contracts here. Check how much one lot is at yours and correct "Units in one lot" if needed.</span>' : `One standard lot is ${i.contract.toLocaleString('en-US')} ounces. A few brokers differ, so check yours.`;
+    findRate(i);
+    const o = { balance: numOf(s.acc), riskPct: numOf(s.risk), entry: numOf(s.entry), stop: numOf(s.stop), target: numOf(s.target), leverage: numOf(s.lev), contract: i.type === 'crypto' ? 1 : numOf(s.contract), step: i.step, pip: i.pip };
+    if (!(o.balance > 0) || !(o.riskPct > 0) || !(o.entry > 0) || !(o.stop > 0)) return say('Your size appears here', 'Fill in your account, risk, entry and stop.');
+    if (o.riskPct > 100) return say('Risk can\'t be more than 100%', 'Most traders stay near 1%.');
+    if (o.entry === o.stop) return say('Entry and stop are the same', 'Set a stop loss at a different price.');
+    if (!(o.contract > 0)) return say('How big is one lot?', 'Fill in the units in one lot. Your broker lists it under contract size.');
+    if (!rate) return say('One more number', `Add what 1 ${i.quote} is worth in ${s.ccy}.`);
+    const r = Calc.positionSize({ ...o, rate: rate.rate }), lots = i.unit === 'lots', n = lots ? r.lots.toFixed(2) : r.lots.toLocaleString('en-US', { maximumFractionDigits: 4 });
+    if (!r.lots) return say('Too small to trade safely', `The smallest size, ${i.step} ${i.unit}, would risk ${cash(r.smallest)}. You allowed ${cash(r.money)}. Use a closer stop only if the chart supports it, or skip this trade.`);
+    const row = (a, b) => `<div><dt>${a}</dt><dd>${b}</dd></div>`, real = r.risk / o.balance * 100, open = riskNow(state.mine).open, tooMuch = open.max && open.used + real > open.max + 1e-9;
+    out.innerHTML = `<p class="soft">Position size for a ${r.long ? 'long' : 'short'}</p><p style="font-size:42px;font-weight:600;line-height:1.15;font-stretch:90%" class="win">${n} ${lots ? 'lots' : esc(i.base)}</p><p class="small muted">${lots ? `${r.units.toLocaleString('en-US', { maximumFractionDigits: 2 })} units. ` : ''}Rounded down, so you never risk more than you chose.</p>
+      <dl class="facts" style="margin-top:16px">${row('If the stop is hit, you lose', `${cash(r.risk)}, ${r2(real)}%`)}${row('Distance to the stop', `${r.pips ? r1(r.pips) + ' pips' : formatPrice(r.distance)}, ${r2(r.distancePct)}%`)}${r.profit != null ? row('If the target is hit, you make', cash(r.profit)) + row('Risk:reward', '1:' + r2(r.rr)) : ''}${r.pipValue ? row('One pip on one lot', cash(r.pipValue)) : ''}${row('Full size of the position', cash(r.value))}${r.margin ? row('Margin needed', cash(r.margin)) : ''}</dl>
+      ${r.wrongTarget ? `<p class="flag mt14">Your target is on the losing side of the entry for a ${r.long ? 'long' : 'short'}.</p>` : ''}${o.riskPct > (rule || RISK_LIMIT_PCT) ? `<p class="flag mt14">${o.riskPct}% is above ${rule ? `your own ${+rule}% rule` : `the ${RISK_LIMIT_PCT}% limit your rank score uses`}.</p>` : ''}${r.margin > o.balance ? '<p class="flag mt14">The margin is more than your account holds, so a broker would refuse this size.</p>' : ''}${tooMuch ? `<p class="flag mt14">With your open positions this makes ${r1(open.used + real)}% at risk. Your limit is ${r1(open.max)}%.</p>` : ''}
+      <p class="small muted mt14">Spread, commission and slippage are not included. They make the real loss a little bigger.</p>${state.deskOk ? '<button id="cOpen" class="full mt14">I took this trade: count its risk</button><p id="cMsg" class="err" role="status"></p>' : ''}`;
+    if ($('#cOpen')) $('#cOpen').onclick = () => openPosition({ instrument: s.sym.trim().toUpperCase(), direction: r.long ? 'long' : 'short', entry_price: o.entry, stop_loss: o.stop, take_profit: r.profit != null ? o.target : null, position_size: r.lots, size_unit: i.unit, risk_pct: r2(real) }, $('#cOpen'), $('#cMsg'), () => go('rmc'));
+  }
   v.querySelectorAll('[data-k]').forEach(e => { e.oninput = () => { s[e.dataset.k] = e.value; calc(); }; });
   calc();
 }
 
-// ===================== Watchlist =====================
 async function renderWatchlist(v) {
   v.innerHTML = `<div class="pagehead"><div><h1>Watchlist</h1><p>Write the setup down before you take it.</p></div></div><div class="cols"><div class="stack" id="wlOut"><p class="muted">Loading…</p></div><section class="panel pb"><h2 style="margin-bottom:12px">Add a setup</h2><div class="two"><div class="field"><label for="wlInstrument">Pair</label><input id="wlInstrument" placeholder="EUR/USD" autocapitalize="characters" /></div><div class="field"><label for="wlBias">Direction</label><select id="wlBias"><option value="long">Long</option><option value="short">Short</option></select></div></div><div class="field"><label for="wlSetup">Setup</label><input id="wlSetup" placeholder="Order block retest" /></div><div class="field"><label for="wlTrigger">What are you waiting for?</label><input id="wlTrigger" placeholder="Break of London high, then a retest" /></div><button id="wlAdd" class="btn-gold full">Add to watchlist</button><p id="wlMsg" class="err" role="status"></p></section></div>`;
   const $ = s => v.querySelector(s);

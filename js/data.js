@@ -163,7 +163,7 @@ function createLiteClient(url, anonKey) {
 const sb = createLiteClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 
-let state = { currentCode: null, currentNick: null, myId: null, capital: 0, tab: 'today', range: 'all', chart: 'equity', sub: 'rank', sortBy: 'score', imgFile: null, adminPass: null, mine: [], class: null, tasks: [], watch: [], news: [], doneIds: new Set() };
+let state = { currentCode: null, currentNick: null, myId: null, capital: 0, tab: 'today', range: 'all', chart: 'equity', sub: 'rank', sortBy: 'score', imgFile: null, adminPass: null, mine: [], class: null, rules: null, open: [], plans: {}, deskOk: false, tasks: [], watch: [], news: [], doneIds: new Set() };
 
 // Choices that belong to this device, not to the account
 const PREF_DEFAULTS = { symbols: ['bitcoin', 'ethereum', 'solana'], sound: true, range: 'all', week: 0, closed: {} };
@@ -220,6 +220,80 @@ async function ensureMyId() {
     state.myId = data.public_id;
     sessionStorage.setItem('cr8_id', state.myId);
   }
+}
+
+// ===================== Daily plans =====================
+// Plans live in the account. This device holds only the changes that have not reached it yet,
+// so typing is never lost when the connection drops.
+const EMPTY_DAY = { prep: false, econ: false, bias: '', why: '', maxLoss: '', maxTrades: '', skip: false, review: '', note: '' };
+const planPrefix = () => `cr8_day_${state.myId || 'me'}_`;
+let planPatch = {}, _planTimer = null, _planState = 'saved';
+function loadPlanPatches() {
+  planPatch = {};
+  try {
+    Object.keys(localStorage).filter(k => k.startsWith(planPrefix())).forEach(k => {
+      const x = JSON.parse(localStorage.getItem(k) || '{}'), old = !x._edit; delete x._edit;
+      // Plans from before accounts could hold them: only what was filled in, so it never blanks a saved one
+      const p = old ? Object.fromEntries(Object.entries(x).filter(([f, v]) => f in EMPTY_DAY && v !== '' && v !== false)) : x;
+      if (Object.keys(p).length) planPatch[k.slice(planPrefix().length)] = p; else localStorage.removeItem(k);
+    });
+  } catch (e) { /* storage blocked: changes are still sent, just not kept offline */ }
+  _planState = Object.keys(planPatch).length ? 'waiting' : 'saved';
+}
+const readDay = d => ({ ...EMPTY_DAY, ...state.plans[d], ...planPatch[d] });
+function writeDay(d, patch) {
+  planPatch[d] = { ...planPatch[d], ...patch };
+  try { localStorage.setItem(planPrefix() + d, JSON.stringify({ ...planPatch[d], _edit: 1 })); } catch (e) { /* sent below */ }
+  paintPlanState('saving'); clearTimeout(_planTimer); _planTimer = setTimeout(pushPlans, 800);
+}
+async function pushPlans() {
+  clearTimeout(_planTimer);
+  if (!state.deskOk || !state.currentCode) { if (Object.keys(planPatch).length) paintPlanState('waiting'); return; }
+  const code = state.currentCode; let ok = true;
+  for (const d of Object.keys(planPatch)) {
+    const sent = JSON.stringify(planPatch[d]), plan = { ...state.plans[d], ...planPatch[d] };
+    const { error } = await sb.rpc('save_plan', { p_code: code, p_date: d, p_plan: plan });
+    if (state.currentCode !== code) return;
+    if (error) { ok = false; continue; }
+    state.plans[d] = plan;
+    if (JSON.stringify(planPatch[d]) === sent) { delete planPatch[d]; try { localStorage.removeItem(planPrefix() + d); } catch (e) { /* nothing kept */ } }
+  }
+  paintPlanState(Object.keys(planPatch).length ? (ok ? 'saving' : 'waiting') : 'saved');
+  if (ok && Object.keys(planPatch).length) _planTimer = setTimeout(pushPlans, 800);
+}
+const PLAN_TEXT = { saved: 'Saved to your account.', saving: 'Saving…', waiting: 'Not saved to your account yet. It is kept on this device and will be sent when you are back online.' };
+function paintPlanState(s) { _planState = s; document.querySelectorAll('.plansync').forEach(e => { e.textContent = PLAN_TEXT[s]; }); }
+const planNote = () => `<p class="small muted plansync" role="status">${PLAN_TEXT[_planState]}</p>`;
+addEventListener('online', pushPlans);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') pushPlans(); });
+
+// ===================== Screenshots =====================
+// Phone photos are made smaller before they are sent. The limit in storage is 10 MB.
+async function shrinkImage(f) {
+  if (f.size < 1.5e6 || f.type === 'image/gif') return f;
+  try {
+    const b = await createImageBitmap(f), k = Math.min(1, 2200 / Math.max(b.width, b.height)), c = document.createElement('canvas');
+    c.width = Math.round(b.width * k); c.height = Math.round(b.height * k); c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+    const out = await new Promise(r => c.toBlob(r, 'image/jpeg', .88));
+    return out && out.size < f.size ? out : f;
+  } catch (e) { return f; }
+}
+async function uploadShot(file) {
+  await ensureMyId();
+  if (!state.myId) return { error: 'No connection right now. Try again in a moment.' };
+  const f = await shrinkImage(file), ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif', 'image/avif': 'avif' })[f.type];
+  if (!ext) return { error: 'That image type is not supported. Use PNG or JPG.' };
+  if (f.size > 10485760) return { error: 'That image is over 10 MB. Use a smaller one.' };
+  const path = `${state.myId}/${crypto.randomUUID()}.${ext}`, { error } = await sb.storage.from('trade-screenshots').upload(path, f);
+  return error ? { error: 'A screenshot did not upload. Try again, or remove the image.' } : { url: sb.storage.from('trade-screenshots').getPublicUrl(path).data.publicUrl };
+}
+
+// European Central Bank reference rates, one value per working day. Used only to size positions.
+const _fx = {};
+async function fxRate(from, to) {
+  if (from === to) return { rate: 1 };
+  const k = from + to; if (_fx[k]) return _fx[k];
+  try { const r = await fetch(`https://api.frankfurter.dev/v1/latest?base=${from}&symbols=${to}`); if (!r.ok) throw 0; const j = await r.json(); if (!(j.rates[to] > 0)) throw 0; return (_fx[k] = { rate: j.rates[to], date: j.date }); } catch (e) { return null; }
 }
 
 // The class, already summed up by the database: no codes, ids, balances or trade details of other students.
