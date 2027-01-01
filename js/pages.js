@@ -39,11 +39,13 @@ function riskNotice(d, trades) {
 }
 
 // ===================== Account overview =====================
-function metricsHTML(list, all) {
-  const s = Calc.stats(list), c = Calc.curve(list), cap = state.capital, whole = Calc.curve(all), n = s.n, na = '\u2013';
+// cap: starting balance, 0 when there is none yet, null when dollars don't apply (one account out of several)
+function metricsHTML(list, all, cap) {
+  const part = cap === null; if (cap === undefined) cap = state.capital;
+  const s = Calc.stats(list), c = Calc.curve(list), whole = Calc.curve(all), n = s.n, na = '\u2013';
   // Money needs a starting balance. The balance before this period = start x growth up to it.
   const first = list.length ? [...list].sort(byTime)[0] : null, before = first ? Calc.curve(all.filter(t => byTime(t, first) < 0)).net : whole.net, base = cap * (1 + before / 100);
-  const m = (l, v, note, cls) => `<div class="m"><span>${l}</span><b class="${cls || ''}">${v}</b><small>${note}</small></div>`, addCap = '<button class="linkish" data-go="profile">Add your balance</button>';
+  const m = (l, v, note, cls) => `<div class="m"><span>${l}</span><b class="${cls || ''}">${v}</b><small>${note}</small></div>`, addCap = part ? 'shown for all accounts together' : '<button class="linkish" data-go="profile">Add your balance</button>';
   return `<section class="panel metrics" aria-label="Account overview">
     ${m('Net result', cap ? signed(base * c.net / 100) : na, cap ? 'from your starting balance' : addCap, cap && n ? wl(c.net) : '')}
     ${m('Account equity', cap ? usd(cap * (1 + whole.net / 100)) : na, cap ? `started at ${usd(cap, 0)}` : addCap)}
@@ -62,12 +64,13 @@ function metricsHTML(list, all) {
 
 const CHART_TABS = [['equity', 'Equity'], ['cumulative', 'Cumulative'], ['daily', 'Daily'], ['drawdown', 'Drawdown'], ['monthly', 'Monthly'], ['spread', 'Wins and losses']];
 function chartPanel(title) { return `<section class="panel chartp" aria-label="${title}"><div class="ph"><h2>${title}</h2><div class="seg mini" role="group" aria-label="Chart">${CHART_TABS.map(([k, l]) => `<button data-chart="${k}" aria-pressed="${state.chart === k}">${l}</button>`).join('')}</div></div><div class="pb"><p class="small soft" id="chNote"></p><div class="eq" id="chBox"></div><div id="chKey"></div></div></section>`; }
-function drawChart(v, list) {
+function drawChart(v, list, cap) {
+  if (cap === undefined) cap = state.capital;
   const note = v.querySelector('#chNote'), key = v.querySelector('#chKey'), old = v.querySelector('#chBox'), box = Object.assign(document.createElement('div'), { className: 'eq', id: 'chBox' });
   old.replaceWith(box); key.innerHTML = '';
-  v.querySelectorAll('[data-chart]').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.chart === state.chart)); b.onclick = () => { state.chart = b.dataset.chart; drawChart(v, list); }; });
+  v.querySelectorAll('[data-chart]').forEach(b => { b.setAttribute('aria-pressed', String(b.dataset.chart === state.chart)); b.onclick = () => { state.chart = b.dataset.chart; drawChart(v, list, cap); }; });
   if (!list.length) { note.textContent = ''; box.innerHTML = state.mine.length ? `<div class="noshot tall"><h2>No trades in ${rangeWord()}</h2><p>Choose a longer period to see the chart.</p></div>` : empty('Your first candle goes here', 'Every trade you log becomes one candle: green for a win, red for a loss.', true); return; }
-  const c = Calc.curve(list), days = Calc.byDay(list), cap = state.capital;
+  const c = Calc.curve(list), days = Calc.byDay(list);
   if (state.chart === 'equity') { note.textContent = 'One candle per trade. Each opens where the last one closed. Tap a candle to open the trade.'; equityCandles(box, list); key.innerHTML = CANDLE_KEY; }
   if (state.chart === 'cumulative') { let f = 1; const pts = days.map(d => { f *= 1 + d.net / 100; const ch = (f - 1) * 100; return { label: niceDate(d.key, { day: 'numeric', month: 'short' }), y: cap ? cap * ch / 100 : ch, note: `${cap ? signed(cap * ch / 100) + ', ' : ''}${pct(ch)}<br><span class="soft">that day ${pct(d.net)}</span>` }; }); note.textContent = cap ? 'Profit and loss added up day by day, from your starting balance.' : 'Account change added up day by day.'; lineChart(box, pts, { money: !!cap, color: c.net >= 0 ? UP : DOWN, label: `Cumulative result, now ${pct(c.net)}` }); }
   if (state.chart === 'daily') { note.textContent = 'Result per trading day. Tap a bar to open the day.'; barChart(box, days.map(d => ({ label: niceDate(d.key, { day: 'numeric', month: 'short' }), y: d.net, day: d.key, note: `<b>${niceDate(d.key)}</b><br><span class="${wl(d.net)}">${pct(d.net)}</span> over ${plural(d.n, 'trade')}` })), { label: 'Result per day' }); }
@@ -524,278 +527,122 @@ const segBar = (items, cur, attr) => `<div class="seg" role="group">${items.map(
 const card = (title, note, body) => `<section class="panel pb"><h2>${title}</h2>${note ? `<p class="small soft cardnote">${note}</p>` : '<div class="mb12"></div>'}${body}</section>`;
 const ANA = [['perf', 'Performance'], ['risk', 'Risk'], ['strat', 'Strategy'], ['behav', 'Behavior']];
 const anaNav = cur => `<div class="seg onlyphone" role="group" aria-label="Analytics">${ANA.map(([k, l]) => `<button data-go="${k}" aria-pressed="${k === cur}">${l}</button>`).join('')}</div>`;
-// Shared frame for the four analytics pages
-function anaPage(v, id, title, text, need, body) {
-  const list = Calc.inRange(state.mine, state.range, localISODate()), again = () => PAGES[id](v, state.mine);
-  const few = list.length < need ? (state.mine.length < need ? empty(`${title} needs ${plural(need, 'trade')}`, `You have logged ${state.mine.length}.`, true) : `<div class="noshot tall"><h2>Not enough trades in ${rangeWord()}</h2><p>This page needs ${need}, and there ${list.length === 1 ? 'is' : 'are'} ${list.length}. Choose a longer period.</p></div>`) : '';
-  v.innerHTML = `${anaNav(id)}<div class="pagehead"><div><h1>${title}</h1><p>${text}${!few && list.length < 20 ? ' Treat this as an early sign until you have about 20 trades.' : ''}</p></div>${rangeSeg()}</div>${few || body(list)}${RISK_LINE}`;
-  bindRange(v, again); return few ? null : list;
+const accounts = () => [...new Set(state.mine.map(t => t.account).filter(Boolean))].sort();
+// Trades for the chosen period and account
+function anaList() { if (state.acct && !accounts().includes(state.acct)) state.acct = ''; const mine = state.acct ? state.mine.filter(t => t.account === state.acct) : state.mine; return { mine, list: Calc.inRange(mine, state.range, localISODate()) }; }
+// Shared frame for the four analytics pages. views: [[key, label, need, body(list)]]
+function anaPage(v, id, title, text, views) {
+  const at = state.an = state.an || {}, cur = views.find(x => x[0] === at[id]) || views[0], [key, , need, body] = cur, { mine, list } = anaList(), accs = accounts(), again = () => { if (state.tab === id) PAGES[id](v, state.mine); };
+  const few = list.length < need ? (mine.length < need ? empty(`${views.length > 1 ? cur[1] : title} needs ${plural(need, 'trade')}`, `You have logged ${mine.length}${state.acct ? ` on ${esc(state.acct)}` : ''}.`, true) : `<div class="noshot tall"><h2>Not enough trades in ${rangeWord()}</h2><p>This page needs ${need}, and there ${list.length === 1 ? 'is' : 'are'} ${list.length}. Choose a longer period.</p></div>`) : '';
+  v.innerHTML = `${anaNav(id)}<div class="pagehead"><div><h1>${title}</h1><p>${text}${!few && list.length < 20 ? ' Treat this as an early sign until you have about 20 trades.' : ''}</p></div><div class="picks">${accs.length > 1 ? `<label class="sr" for="anAcc">Account</label><select id="anAcc"><option value="">All accounts</option>${accs.map(a => `<option ${state.acct === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>` : ''}${rangeSeg()}</div></div>${views.length > 1 ? segBar(views, key, 'an') : ''}${few || body(list)}${RISK_LINE}`;
+  bindRange(v, again); const a = v.querySelector('#anAcc'); if (a) a.onchange = () => { state.acct = a.value; again(); };
+  v.querySelectorAll('[data-an]').forEach(b => { b.onclick = () => { at[id] = b.dataset.an; again(); v.querySelector(`[data-an="${b.dataset.an}"]`).focus(); }; });
+  return few ? null : { list, key };
 }
-const statTable = (head, rows, note) => `<div class="scrollx"><table class="st"><thead><tr><th scope="col">${head}</th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Expectancy</th><th scope="col">Profit factor</th><th scope="col">Max drawdown</th><th scope="col">Result</th></tr></thead><tbody>${rows.map(([name, l]) => { const s = Calc.stats(l), c = Calc.curve(l); return `<tr class="${l.length < 4 ? 'few' : ''}"><th scope="row">${esc(name)}</th><td>${s.n}</td><td>${Math.round(s.winRate)}%</td><td class="${wl(s.expectancy)}">${pct(s.expectancy)}</td><td>${s.profitFactor == null ? '\u2013' : r2(s.profitFactor).toFixed(2)}</td><td>${c.maxDD > 0.004 ? '\u2212' + r1(c.maxDD) + '%' : '0%'}</td><td class="${wl(c.net)}"><b>${pct(c.net)}</b></td></tr>`; }).join('')}</tbody></table></div><p class="small muted mt6">${note || 'Dimmed rows have fewer than 4 trades, too few to trust.'}</p>`;
+const DIM = `Dimmed rows have fewer than ${Calc.MIN_PATTERN} trades, too few to trust.`, rCell = l => { const r = Calc.rStats(l); return r.n ? `<td class="${wl(r.avg)}"${r.n < l.length ? ` title="from ${r.n} of ${l.length} trades"` : ''}>${rText(r.avg)}</td>` : '<td class="muted">\u2013</td>'; };
+const statTable = (head, rows, note) => { const any = rows.some(([, l]) => Calc.rStats(l).n); return `<div class="scrollx"><table class="st"><thead><tr><th scope="col">${head}</th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Expectancy</th>${any ? '<th scope="col">Average R</th>' : ''}<th scope="col">Profit factor</th><th scope="col">Max drawdown</th><th scope="col">Result</th></tr></thead><tbody>${rows.map(([name, l]) => { const s = Calc.stats(l), c = Calc.curve(l); return `<tr class="${l.length < Calc.MIN_PATTERN ? 'few' : ''}"><th scope="row">${esc(name)}</th><td>${s.n}</td><td>${Math.round(s.winRate)}%</td><td class="${wl(s.expectancy)}">${pct(s.expectancy)}</td>${any ? rCell(l) : ''}<td>${s.profitFactor == null ? '\u2013' : r2(s.profitFactor).toFixed(2)}</td><td>${c.maxDD > 0.004 ? '\u2212' + r1(c.maxDD) + '%' : '0%'}</td><td class="${wl(c.net)}"><b>${pct(c.net)}</b></td></tr>`; }).join('')}</tbody></table></div><p class="small muted mt6">${note || DIM}${any && rows.some(([, l]) => Calc.rStats(l).n < l.length) ? ' Average R uses only the trades with prices or planned risk.' : ''}</p>`; };
+const miniTable = (rows, head) => { const any = rows.some(([, l]) => Calc.rStats(l).n); return `<div class="scrollx"><table class="st mini"><thead><tr><th scope="col">${head || ''}</th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Per trade</th>${any ? '<th scope="col">R</th>' : ''}</tr></thead><tbody>${rows.map(([n, x]) => { const s = Calc.stats(x); return `<tr class="${s.n < Calc.MIN_PATTERN ? 'few' : ''}"><th scope="row">${esc(n)}</th><td>${s.n}</td><td>${s.n ? Math.round(s.winRate) + '%' : '\u2013'}</td><td class="${s.n ? wl(s.expectancy) : ''}">${s.n ? pct(s.expectancy) : '\u2013'}</td>${any ? rCell(x) : ''}</tr>`; }).join('')}</tbody></table></div>`; };
 const grouped = (list, key) => Object.entries(Calc.groupBy(list, key)).sort((a, b) => Calc.curve(b[1]).net - Calc.curve(a[1]).net);
+const inOrder = (list, key, order) => { const g = Calc.groupBy(list, key); return order.filter(k => g[k]).map(k => [k, g[k]]); };
+const tile = (a, b, n, k) => `<div class="m"><span>${a}</span><b class="${k || ''}">${b}</b><small>${n}</small></div>`;
+const rangeText = (w, n) => { const r = Calc.winRange(w, n); return `${Math.round(r.low)} to ${Math.round(r.high)}%`; };
+const need = (title, text) => `<div class="noshot tall"><h2>${title}</h2><p>${text}</p></div>`;
 
 function renderPerf(v) {
-  const l = anaPage(v, 'perf', 'Performance', 'What your account did, and why.', 2, list => {
-    const a = analyse(list), sus = a.sustainScore;
-    return `<div class="stack">${metricsHTML(list, state.mine)}${chartPanel('Results')}<div class="cols even">${card('Win rate trend', 'Win rate over your last 5 trades, moving forward one trade at a time.', a.winRateData.length ? '<div id="cWin"></div>' : '<p class="muted">Needs 5 trades.</p>')}${card(`Sustainability ${sus}: ${sus >= 75 ? 'sustainable' : sus >= 50 ? 'developing' : 'fragile'}`, a.sustainMsg, [['Reward against risk', a.pillarPayoff], ['Discipline', a.pillarDiscipline], ['Consistency', a.pillarConsistency], ['Drawdown control', a.pillarDrawdown]].map(([x, y]) => meter(x, y, null, y < 45 ? 'bad' : y < 70 ? 'low' : '')).join(''))}</div></div>`;
-  });
-  if (l) { drawChart(v, l); const a = analyse(l); if (a.winRateData.length) trendLine(v.querySelector('#cWin'), a.winRateData, 'Win rate'); }
+  const on = anaPage(v, 'perf', 'Performance', 'What your account did, and why.', [['main', 'Overview', 2, list => {
+    const u = Calc.sustain(list), s = Calc.stats(list), { mine } = anaList(), P5 = u.parts;
+    return `<div class="stack">${metricsHTML(list, mine, state.acct ? null : state.capital)}${chartPanel('Results')}<div class="cols even">${card('Win rate trend', `Win rate over your last 5 trades, moving forward one trade at a time. You won ${s.wins} of ${s.n}, so your true win rate is probably somewhere from ${rangeText(s.wins, s.n)}.${s.n < 50 ? ' More trades make that range smaller.' : ''}`, list.length >= 5 ? '<div id="cWin"></div>' : '<p class="muted">Needs 5 trades.</p>')}${card(`Sustainability ${u.score}: ${u.score >= 75 ? 'sustainable' : u.score >= 50 ? 'developing' : 'fragile'}`, u.score >= 75 ? 'Your approach can survive the long game. Keep doing what works.' : u.score >= 50 ? 'Promising. Strengthen your weakest bar to make it last.' : 'This approach can blow up over time. Start with the red bars.', [['Reward against risk', P5.payoff], ['Discipline', P5.discipline], ['Consistency', P5.consistency], ['Drawdown control', P5.drawdown]].map(([x, y]) => meter(x, y, null, y < 45 ? 'bad' : y < 70 ? 'low' : '')).join(''))}</div></div>`;
+  }], ['r', 'R and exits', 1, list => {
+    const r = Calc.rStats(list), ends = Calc.groupBy(list, Calc.exitType), c = Calc.captured(list), withEnd = Calc.sum(Object.values(ends).map(l => l.length)), early = (ends[Calc.ENDS[1]] || []).length, late = (ends[Calc.ENDS[6]] || []).length;
+    if (r.n < 3) return need('R needs 3 trades with prices', `${r.n ? `You have ${r.n}. ` : ''}Add the direction, entry, stop and exit when you log, under "Prices, size and risk". You can also open an old trade and press Edit.`);
+    return `<div class="stack"><section class="panel metrics">${tile('Average R', rText(r.avg), 'per trade', wl(r.avg))}${tile('Total R', rText(r1(r.total)), `over ${plural(r.n, 'trade')}`, wl(r.total))}${tile('Average win', r.avgWin == null ? '\u2013' : rText(r.avgWin), 'when it works')}${tile('Average loss', r.avgLoss == null ? '\u2013' : rText(r.avgLoss), r.avgLoss != null && r.avgLoss < -1.1 ? 'bigger than 1R' : 'should stay near \u22121R', r.avgLoss < -1.1 ? 'down' : '')}${tile('Best and worst', `${rText(r1(r.best))} / ${rText(r1(r.worst))}`, 'single trades')}${tile('Target captured', c.n ? Math.round(c.pct) + '%' : '\u2013', c.n ? `of the planned reward, ${plural(c.n, 'win')}` : 'add a target to see this')}</section>
+      ${r.n < list.length ? `<p class="small muted">${plural(list.length - r.n, 'trade')} in this period ${list.length - r.n === 1 ? 'has' : 'have'} no prices or planned risk, so ${list.length - r.n === 1 ? 'it is' : 'they are'} not counted here.</p>` : ''}
+      <div class="cols even">${card('Spread of results', '1R is what you put at risk. A healthy spread has its losses stacked at \u22121R and a tail to the right.', '<div class="eq" id="rSpread"></div>')}${card('How your trades end', withEnd ? '' : 'Needs entry, stop and exit prices.', withEnd ? `<table class="st mini"><thead><tr><th scope="col">Ending</th><th scope="col">Trades</th><th scope="col">Share</th><th scope="col">Average R</th></tr></thead><tbody>${Calc.ENDS.filter(k => ends[k]).map(k => `<tr><th scope="row">${k}</th><td>${ends[k].length}</td><td>${Math.round(ends[k].length / withEnd * 100)}%</td>${rCell(ends[k])}</tr>`).join('')}</tbody></table>${late ? `<p class="tipline"><b>${plural(late, 'loss').replace('losss', 'losses')} went past the stop.</b> Check if the stop was moved, or if it was slippage.</p>` : early > withEnd * .25 ? `<p class="tipline"><b>${early} wins were closed before the target.</b> Write down why each time, under "Why did you get out there?".</p>` : ''}` : '')}</div></div>`;
+  }], ['acc', 'Accounts', 1, list => {
+    const g = grouped(list, t => t.account || 'No account written'), named = g.filter(x => x[0] !== 'No account written');
+    if (!named.length) return need('No accounts written down yet', 'Type a name like "FTMO 10k" or "Personal" in "Trading account" when you log. Each account then gets its own results here.');
+    const planned = l => { const x = l.filter(t => t.risk_pct > 0).map(t => +t.risk_pct); return x.length ? r2(Calc.mean(x)) + '%' : '\u2013'; }, fees = l => { const x = l.filter(t => t.commission != null || t.funding != null); return x.length ? r2(Calc.sum(x.map(t => (+t.commission || 0) + (+t.funding || 0)))).toLocaleString('en-US') : '\u2013'; }, openR = a => { const x = state.open.filter(p => (p.account || 'No account written') === a); return x.length ? r1(Calc.sum(x.map(p => +p.risk_pct))) + '%' : '\u2013'; };
+    return `<div class="stack">${card('Results by account', '', statTable('Account', g))}${card('Risk and cost by account', '', `<div class="scrollx"><table class="st mini"><thead><tr><th scope="col">Account</th><th scope="col">Average planned risk</th><th scope="col">Biggest loss</th><th scope="col">Open risk now</th><th scope="col">Fees logged</th></tr></thead><tbody>${g.map(([a, l]) => `<tr><th scope="row">${esc(a)}</th><td>${planned(l)}</td><td>${Calc.stats(l).worst < 0 ? pct(Calc.stats(l).worst) : '\u2013'}</td><td>${openR(a)}</td><td>${fees(l)}</td></tr>`).join('')}</tbody></table></div><p class="small muted mt6">Fees are in each account's own currency, as you typed them.</p>`)}
+      <section class="panel pb"><h2>Equity side by side</h2><p class="small soft cardnote">Every chart uses the same scale, so you can compare the heights.</p><div class="multi">${g.slice(0, 8).map(([a, l], i) => `<div><div class="between"><h3>${esc(a)}</h3><b class="num ${wl(Calc.curve(l).net)}">${pct(Calc.curve(l).net)}</b></div><div class="eq" data-acc="${i}"></div></div>`).join('')}</div>${g.length > 8 ? '<p class="small muted">Showing 8 accounts. The table above has all of them.</p>' : ''}</section></div>`;
+  }]]);
+  if (!on) return; const { list, key } = on;
+  if (key === 'main') { drawChart(v, list, state.acct ? 0 : state.capital); if (list.length >= 5) trendLine(v.querySelector('#cWin'), Calc.rolling(list, 5, t => t.result === 'win'), 'Win rate'); }
+  if (key === 'r' && v.querySelector('#rSpread')) { const e = [[-1e9, -1.1, '< \u22121'], [-1.1, -.05, '\u22121\u20130'], [-.05, 1, '0\u20131'], [1, 2, '1\u20132'], [2, 3, '2\u20133'], [3, 1e9, '3+']], r = Calc.rStats(list).list; barChart(v.querySelector('#rSpread'), e.map(([a, b, l], i) => { const k = r.filter(x => (i < 1 || x >= a) && x < b).length; return { label: l, y: k, color: i < 2 ? DOWN : UP, note: `<b>${l}R</b><br>${plural(k, 'trade')}` }; }), { label: 'Trades by R', count: true, keepAll: true, wide: true, height: 260 }); }
+  if (key === 'acc') { const g = grouped(list, t => t.account || 'No account written').slice(0, 8), cs = g.map(([, l]) => Calc.curve(l)), ys = cs.flatMap(c => c.pts.map(p => p.close)), span = [Math.min(0, ...ys), Math.max(0, ...ys)]; v.querySelectorAll('[data-acc]').forEach(el => { const c = cs[+el.dataset.acc]; lineChart(el, [{ label: 'Start', y: 0, note: 'Before the first trade' }, ...c.pts.map(p => ({ label: niceDate(p.t.trade_date, { day: 'numeric', month: 'short' }), y: p.close, note: `${pct(p.close)} in total` }))], { height: 200, range: span, color: '#cda349', label: `${g[+el.dataset.acc][0]}, now ${pct(c.net)}` }); }); }
 }
 function renderRiskPage(v) {
-  const l = anaPage(v, 'risk', 'Risk analytics', 'Protect the account first. Growth comes second.', 2, list => {
+  const on = anaPage(v, 'risk', 'Risk analytics', 'Protect the account first. Growth comes second.', [['main', 'Risk', 2, list => {
     const c = Calc.curve(list), s = Calc.stats(list), losses = list.filter(t => pnlOf(t) < 0), over = losses.filter(t => -pnlOf(t) > RISK_LIMIT_PCT), days = Calc.byDay(list), worst = days.slice().sort((a, b) => a.net - b.net)[0], kept = losses.length ? Math.round((losses.length - over.length) / losses.length * 100) : 100;
-    const need = c.dd > 0.004 ? c.dd / (100 - c.dd) * 100 : 0, f = (a, b, n, k) => `<div class="m"><span>${a}</span><b class="${k || ''}">${b}</b><small>${n}</small></div>`;
-    return `<div class="stack"><section class="panel metrics">${f('Max drawdown', c.maxDD > 0.004 ? '\u2212' + r1(c.maxDD) + '%' : '0%', 'deepest drop from a high', 'down')}${f('Drawdown now', c.dd > 0.004 ? '\u2212' + r1(c.dd) + '%' : '0%', need ? `needs +${r1(need)}% to recover` : 'at your high point')}${f('Biggest loss', s.worst < 0 ? pct(s.worst) : '\u2013', 'on one trade', s.worst < -RISK_LIMIT_PCT ? 'down' : '')}${f('Worst day', worst.net < 0 ? pct(r1(worst.net)) : '\u2013', worst.net < 0 ? niceDate(worst.key, { day: 'numeric', month: 'short' }) : 'no losing day')}${f('Losses in a row', s.longestLoss, 'longest run')}${f(`Losses within ${RISK_LIMIT_PCT}%`, kept + '%', `${losses.length - over.length} of ${losses.length}`)}</section>
+    const back = c.dd > 0.004 ? c.dd / (100 - c.dd) * 100 : 0, plan = list.filter(t => t.risk_pct > 0), steps = plan.length ? inOrder(plan, t => t.risk_pct <= .5 ? 'Up to 0.5%' : t.risk_pct <= 1 ? 'Up to 1%' : t.risk_pct <= 2 ? 'Up to 2%' : 'Over 2%', ['Up to 0.5%', 'Up to 1%', 'Up to 2%', 'Over 2%']) : [];
+    return `<div class="stack"><section class="panel metrics">${tile('Max drawdown', c.maxDD > 0.004 ? '\u2212' + r1(c.maxDD) + '%' : '0%', 'deepest drop from a high', c.maxDD > 0.004 ? 'down' : '')}${tile('Drawdown now', c.dd > 0.004 ? '\u2212' + r1(c.dd) + '%' : '0%', back ? `needs +${r1(back)}% to recover` : 'at your high point')}${tile('Biggest loss', s.worst < 0 ? pct(s.worst) : '\u2013', 'on one trade', s.worst < -RISK_LIMIT_PCT ? 'down' : '')}${tile('Worst day', worst.net < 0 ? pct(r1(worst.net)) : '\u2013', worst.net < 0 ? niceDate(worst.key, { day: 'numeric', month: 'short' }) : 'no losing day')}${tile('Losses in a row', s.longestLoss, 'longest run')}${tile(`Losses within ${RISK_LIMIT_PCT}%`, kept + '%', `${losses.length - over.length} of ${losses.length}`)}</section>
       <div class="cols even">${card('Drawdown', 'How far the account sat below its high point.', '<div class="eq" id="rkDD"></div>')}${card('Size of each loss', `The line is the ${RISK_LIMIT_PCT}% limit your rank score uses. Tap a bar to open its day.`, losses.length ? '<div class="eq" id="rkL"></div>' : '<p class="muted">No losses in this period.</p>')}</div>
+      ${card('By planned risk', plan.length ? `From the ${plan.length} of ${plural(list.length, 'trade')} where you wrote your planned risk.` : '', plan.length ? miniTable(steps, 'Risked') : '<p class="muted">Fill in "Risk you planned" when you log to compare small and big positions.</p>')}
       ${over.length ? `<section class="panel"><div class="ph"><h2>Losses over ${RISK_LIMIT_PCT}%</h2><span class="small soft">${over.length}</span></div><div class="rows mt6">${over.sort((a, b) => pnlOf(a) - pnlOf(b)).slice(0, 8).map(tradeRow).join('')}</div></section>` : ''}</div>`;
-  });
-  if (!l) return;
+  }]]);
+  if (!on) return; const l = on.list;
   drawDD(v.querySelector('#rkDD'), l); bindRows(v, l);
   const bx = v.querySelector('#rkL'); if (bx) barChart(bx, [...l].sort(byTime).filter(t => pnlOf(t) < 0).map(t => ({ label: niceDate(t.trade_date, { day: 'numeric', month: 'short' }), y: pnlOf(t), day: t.trade_date, color: -pnlOf(t) > RISK_LIMIT_PCT ? DOWN : '#6f5049', note: `<b>${esc(t.instrument || 'Trade')}</b> ${pct(pnlOf(t))}<br><span class="soft">${niceDate(t.trade_date)}</span>` })), { label: 'Size of each loss', height: 260, mark: -RISK_LIMIT_PCT });
 }
 function drawDD(el, list) { const c = Calc.curve(list); lineChart(el, c.pts.map(p => ({ label: niceDate(p.t.trade_date, { day: 'numeric', month: 'short' }), y: -p.dd, note: p.dd > 0.004 ? `${r1(p.dd)}% below the high` : 'At the high point' })), { color: DOWN, height: 260, label: `Drawdown, deepest ${r1(c.maxDD)}%` }); }
 
+const WEEK = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], SESS = ['Asia', 'London', 'London and New York overlap', 'New York', 'Sydney'], HELD = ['Under 15 minutes', '15 to 60 minutes', '1 to 4 hours', '4 to 24 hours', 'Over a day'];
+function heldBucket(t) { const a = String(t.trade_time || '').slice(0, 5), b = String(t.exit_time || '').slice(0, 5); if (!t.exit_date || !a || !b || a === '00:00') return null; const m = (new Date(`${t.exit_date}T${b}`) - new Date(`${t.trade_date}T${a}`)) / 6e4; return m < 0 ? null : HELD[m < 15 ? 0 : m < 60 ? 1 : m < 240 ? 2 : m < 1440 ? 3 : 4]; }
 function renderStrat(v) {
-  const l = anaPage(v, 'strat', 'Strategy', 'Which setups, pairs and hours actually pay.', 4, list => {
-    const a = analyse(list), ses = grouped(list, sessionOfTrade);
-    return `<div class="stack">${card('By setup', '', statTable('Setup', grouped(list, t => (t.strategy || 'Not recorded').trim())))}${card('By market session', 'From your entry time, converted from your own clock.', ses.length ? statTable('Session', ses) : '<p class="muted">Add a time to your trades to see this.</p>')}${card('By pair', '', statTable('Pair', grouped(list, t => (t.instrument || 'Not recorded').toUpperCase())))}
-      <div class="cols even">${card('Where you are strongest', `Conditions that beat your usual ${Math.round(a.baseWinRate)}% win rate by 12 points or more, over at least 4 trades.`, list.length < 8 ? `<p class="muted">Needs ${8 - list.length} more.</p>` : a.edges.length ? a.edges.map(e => meter(`${esc(e.label)} <span class="muted small">${plural(e.total, 'trade')}</span>`, e.winRate, `${e.winRate}% won`)).join('') : '<p class="muted">Nothing stands out yet.</p>')}${card('Where you leak', 'Conditions where you win least. Trade these less, or smaller.', a.leaks.length ? a.leaks.map(e => meter(`${esc(e.label)} <span class="muted small">${plural(e.total, 'trade')}</span>`, e.winRate, `${e.winRate}% won`, 'bad')).join('') : '<p class="muted">No clear leak so far.</p>')}</div>
-      ${card('By day of the week', '', a.weekdayRows.map(d => `<div class="wd"><span>${d.name}</span><span>${d.trades.map(t => `<i class="cd ${pnlOf(t) > 0 ? 'w' : 'l'}"></i>`).join('')}</span><span class="small soft">${d.trades.length ? d.winRate + '% won' : 'no trades'}</span></div>`).join(''))}</div>`;
-  });
+  const opt = (title, head, rows, hint) => rows.length ? card(title, '', miniTable(rows, head)) : card(title, '', `<p class="muted">${hint}</p>`);
+  const on = anaPage(v, 'strat', 'Strategy', 'Which setups, pairs and hours actually pay.', [['setup', 'Setups', 4, list => {
+    const g = grouped(list, t => (t.strategy || '').trim() || null), ok = g.filter(x => x[1].length >= Calc.MIN_PATTERN).map(([k, l]) => ({ k, l, s: Calc.stats(l) })).sort((a, b) => b.s.expectancy - a.s.expectancy), best = ok[0], worst = ok[ok.length - 1], none = list.filter(t => !(t.strategy || '').trim());
+    const big = (x, title, cls) => `<section class="panel pb"><p class="small soft">${title}</p><h2 style="font-size:22px;margin:2px 0 6px">${esc(x.k)}</h2><p><b class="num ${wl(x.s.expectancy)}">${pct(x.s.expectancy)}</b> per trade over ${plural(x.s.n, 'trade')}</p><p class="small muted mt6">Won ${Math.round(x.s.winRate)}%. The true rate is probably ${rangeText(x.s.wins, x.s.n)}.</p></section>`;
+    return `<div class="stack">${ok.length > 1 ? `<div class="cols even">${big(best, 'Best setup')}${big(worst, 'Weakest setup')}</div>` : `<p class="small muted">Your best and weakest setup appear when two setups have ${Calc.MIN_PATTERN} trades each.</p>`}${card('By setup', '', statTable('Setup', none.length ? [...g, ['Not recorded', none]] : g))}
+      <div class="cols even">${opt('By setup quality', 'Your rating', inOrder(list, t => t.setup_grade, ['A+', 'A', 'B', 'C']), 'Rate a setup A+ to C when you log, and see if your best ones really pay more.')}${opt('By market structure', 'Market', inOrder(list, t => t.structure, STRUCTURE), 'Choose the market structure when you log to compare trends and ranges.')}${opt('By timeframe', 'Timeframe', inOrder(list, t => t.timeframe, FRAMES), 'Choose the timeframe when you log to compare them.')}${opt('By planned risk:reward', 'Planned', inOrder(list, t => { const r = Calc.rewardRatio(t); return r == null ? null : r < 1.5 ? 'Under 1:1.5' : r < 2.5 ? '1:1.5 to 1:2.5' : '1:2.5 or more'; }, ['Under 1:1.5', '1:1.5 to 1:2.5', '1:2.5 or more']), 'Write the planned risk:reward when you log to compare targets.')}</div></div>`;
+  }], ['ses', 'Sessions', 4, list => {
+    const ses = inOrder(list, sessionOfTrade, SESS), miss = list.filter(t => !sessionOfTrade(t)).length;
+    return `<div class="stack">${card('By market session', `From your entry time, converted from your own clock.${miss && ses.length ? ` ${plural(miss, 'trade')} without a time left out.` : ''}`, ses.length ? statTable('Session', ses) : '<p class="muted">Add a time to your trades to see this.</p>')}<div class="cols even">${card('By day of the week', '', miniTable(inOrder(list, t => WEEK[(new Date(t.trade_date + 'T00:00:00').getDay() + 6) % 7], WEEK), 'Day'))}${opt('By time held', 'Held for', inOrder(list, heldBucket, HELD), 'Add the exit date and time when you log to compare quick trades with long ones.')}</div></div>`;
+  }], ['mkt', 'Pairs', 4, list => `<div class="stack">${card('By pair', '', statTable('Pair', grouped(list, t => (t.instrument || 'Not recorded').toUpperCase())))}<div class="cols even">${opt('Long against short', 'Direction', inOrder(list, t => t.direction === 'long' ? 'Long' : t.direction === 'short' ? 'Short' : null, ['Long', 'Short']), 'Choose long or short when you log to compare them.')}${card('By market', '', miniTable(grouped(list, t => { const k = t.asset_class || (Calc.instrument(t.instrument) || {}).type; return (MARKETS.find(m => m[0] === k) || [0, 'Other'])[1]; }), 'Market'))}</div></div>`],
+  ['pat', 'Patterns', 10, list => {
+    const p = Calc.patterns(list), row = x => `<div class="pat"><div class="between"><b>${esc(x.name)}</b><b class="num ${wl(x.avg)}">${pct(x.avg)}</b></div><p class="small muted">${plural(x.n, 'trade')}, ${Math.round(x.winRate)}% won. ${x.solid ? '<span class="tag ok">Holding up</span>' : 'Early sign, keep checking'}</p></div>`;
+    return `<div class="stack"><p class="soft" style="max-width:70ch">Your average trade makes ${pct(p.base)}. These conditions sit furthest from it, after allowing for how much your results jump around. With this many conditions checked, some will stand out by luck alone, so test one before you change your plan.</p><div class="cols even">${card('Where you do better', '', p.edges.length ? p.edges.map(row).join('') : '<p class="muted">Nothing stands out yet. That is normal with few trades.</p>')}${card('Where you leak', p.leaks.length ? 'Trade these less, smaller, or not at all until you know why.' : '', p.leaks.length ? p.leaks.map(row).join('') : '<p class="muted">No clear leak so far.</p>')}</div></div>`;
+  }]]);
+  return on;
 }
+const MOOD_AT = [['story_feeling', 'Before'], ['feel_during', 'During'], ['feel_after', 'After']];
 function renderBehav(v) {
-  const l = anaPage(v, 'behav', 'Behavior', 'What happens to your results when your head changes.', 2, list => {
-    const a = analyse(list), sorted = [...list].sort(byTime), after = { 0: [], 1: [], 2: [] }; let run = 0;
-    sorted.forEach((t, i) => { if (i) after[Math.min(2, run)].push(t); run = t.result === 'loss' ? run + 1 : 0; });
-    const days = Calc.byDay(list), calm = days.filter(d => d.n <= 2).flatMap(d => d.trades), busy = days.filter(d => d.n >= 3).flatMap(d => d.trades), at = t => { const x = String(t.trade_time || '').slice(0, 5); return !x || x === '00:00' ? null : new Date(`${t.trade_date}T${x}:00`).getTime(); };
-    const quick = sorted.filter((t, i) => { const p = sorted[i - 1]; if (!p || p.result !== 'loss') return false; const x = at(t), y = at(p); return x != null && y != null && x - y >= 0 && x - y <= 36e5; });
-    const tbl = rows => `<table class="st mini"><thead><tr><th scope="col"></th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Per trade</th></tr></thead><tbody>${rows.map(([n, x]) => { const s = Calc.stats(x); return `<tr><th scope="row">${n}</th><td>${s.n}</td><td>${s.n ? Math.round(s.winRate) + '%' : '\u2013'}</td><td class="${s.n ? wl(s.expectancy) : ''}">${s.n ? pct(s.expectancy) : '\u2013'}</td></tr>`; }).join('')}</tbody></table>`;
-    return `<div class="stack">${card('Discipline trend', 'Share of your last 5 trades that followed your rules.', a.discData.length ? '<div id="cDisc"></div>' : '<p class="muted">Needs 5 trades.</p>')}
-      <div class="cols even">${card('Rules against emotion', a.discWin != null && a.emoWin != null && a.discWin - a.emoWin >= 10 ? `You win ${a.discWin - a.emoWin} points more often when you follow your rules.` : 'The same trader, with and without the rules.', tbl([['Followed the rules', list.filter(t => !t.emotional)], ['Broke a rule or got emotional', list.filter(t => t.emotional)]]))}
-      ${card('After a loss', 'Results of the very next trade.', tbl([['After a win', after[0]], ['After one loss', after[1]], ['After two or more losses', after[2]]]))}
-      ${card('Overtrading', 'Quiet days against busy days.', tbl([['Days with 1 or 2 trades', calm], ['Days with 3 or more', busy]]))}
-      ${card('Revenge signals', quick.length ? `${plural(quick.length, 'trade')} opened within an hour of a loss.` : 'No trades opened within an hour of a loss.', `${tbl([['Within an hour of a loss', quick], ['Tagged "Revenge trade"', list.filter(t => (t.rule_violations || []).includes('Revenge trade'))]])}<p class="small muted mt6">Uses the times you logged, so add a time to every trade.</p>`)}
-      ${card('By feeling', 'From what you wrote when you logged.', a.emotionRows.length ? a.emotionRows.map(e => meter(`${esc(e.label)} <span class="muted small">${plural(e.trades, 'trade')}</span>`, e.winRate, `${e.winRate}% won`, e.winRate < 50 ? 'low' : '')).join('') : '<p class="muted">Answer "What were you feeling?" when you log to see this.</p>')}
-      ${card('Rules you break most', a.violationRows.length ? `${plural(a.totalViolations, 'broken rule')} across ${plural(list.length, 'trade')}.` : '', a.violationRows.length ? a.violationRows.map(x => meter(esc(x.name), x.pct, `${x.count}, in ${x.pct}% of trades`, 'bad')).join('') : '<p class="muted">None logged. If that\'s honest, it\'s excellent.</p>')}</div></div>`;
-  });
-  if (l) { const a = analyse(l); if (a.discData.length) trendLine(v.querySelector('#cDisc'), a.discData, 'Discipline'); }
+  const on = anaPage(v, 'behav', 'Behavior', 'What happens to your results when your head changes.', [['disc', 'Discipline', 2, list => {
+    const ok = list.filter(t => !brokeRules(t)), bad = list.filter(brokeRules), a = Calc.stats(ok), b = Calc.stats(bad), vio = {}; list.forEach(t => (t.rule_violations || []).forEach(x => { (vio[x] = vio[x] || []).push(t); })); const imp = list.filter(t => Calc.impulsive(t).length), rest = list.filter(t => !Calc.impulsive(t).length), why = {}; imp.forEach(t => Calc.impulsive(t).forEach(x => { why[x] = (why[x] || 0) + 1; }));
+    return `<div class="stack">${card('Discipline trend', 'Share of your last 5 trades that followed your rules.', list.length >= 5 ? '<div id="cDisc"></div>' : '<p class="muted">Needs 5 trades.</p>')}<div class="cols even">
+      ${card('With and without your rules', a.n >= 5 && b.n >= 5 ? (a.expectancy > b.expectancy ? `Following your rules was worth ${pct(a.expectancy - b.expectancy).replace('+', '')} more per trade.` : `Breaking rules has not cost you so far, but ${b.n} trades are too few to call it safe.`) : 'The same trader, with and without the rules.', miniTable([['Followed the rules', ok], ['Broke a rule', bad]]))}
+      ${card('What each broken rule cost', '', Object.keys(vio).length ? miniTable(Object.entries(vio).sort((x, y) => y[1].length - x[1].length), 'Rule') : '<p class="muted">None logged. If that\'s honest, it\'s excellent.</p>')}
+      ${card('Impulsive entries', imp.length ? `${imp.length} of ${plural(list.length, 'trade')}. Most often: ${Object.entries(why).sort((x, y) => y[1] - x[1]).slice(0, 2).map(x => esc(x[0])).join(', ')}.` : 'None found in what you recorded.', `${miniTable([['Impulsive', imp], ['Planned', rest]])}<p class="small muted mt6">Counts trades you marked as entered early, no clear setup or revenge, rated C, under 40% on the checklist, or entered feeling rushed, angry or bored.</p>`)}
+      ${card('By confidence', '', list.some(t => t.confidence) ? miniTable(inOrder(list, t => t.confidence ? `${t.confidence} of 5` : null, [1, 2, 3, 4, 5].map(x => `${x} of 5`)), 'How sure you were') : '<p class="muted">Rate your confidence when you log, and see if being sure pays.</p>')}</div></div>`;
+  }], ['feel', 'Feelings', 2, list => `<div class="stack"><p class="soft">Read from the words you wrote. A trade with no feeling written is left out.</p><div class="cols even">${MOOD_AT.map(([k, l]) => { const rows = inOrder(list, t => (Calc.moodOf(t[k]) || {}).label, Calc.MOODS.map(m => m.label)), other = list.filter(t => t[k] && !Calc.moodOf(t[k])).length; return card(`${l} the trade`, other ? `${plural(other, 'trade')} used words the app does not know, so ${other === 1 ? 'it is' : 'they are'} not here.` : '', rows.length ? miniTable(rows, 'Feeling') : `<p class="muted">Nothing written yet. Add how you felt ${l.toLowerCase()} the trade when you log.</p>`); }).join('')}</div></div>`],
+  ['loss', 'After losses', 2, list => {
+    const a = Calc.afterRun(list), quick = Calc.quickAfterLoss(list), up = Calc.raisedRisk(list), days = Calc.byDay(list), calm = days.filter(d => d.n <= 2).flatMap(d => d.trades), busy = days.filter(d => d.n >= 3).flatMap(d => d.trades), ord = Calc.orderInDay(list), sig = [...new Set([...quick, ...up, ...list.filter(t => (t.rule_violations || []).includes('Revenge trade'))])].sort((x, y) => byTime(y, x));
+    return `<div class="stack"><div class="cols even">${card('The next trade', 'Results of the trade right after a win or a loss.', miniTable([['After a win', a.win], ['After one loss', a.one], ['After two or more losses', a.more]]))}
+      ${card('Revenge signals', sig.length ? 'Looks for hurry and bigger size after a loss.' : 'None found in what you recorded.', `${miniTable([['Within an hour of a loss', quick], ['Risk raised after a loss', up], ['You marked it as revenge', list.filter(t => (t.rule_violations || []).includes('Revenge trade'))]])}<p class="small muted mt6">Uses the times and planned risk you log, so add both to every trade.</p>`)}
+      ${card('Overtrading', 'Quiet days against busy days.', miniTable([['Days with 1 or 2 trades', calm], ['Days with 3 or more', busy]]))}
+      ${card('Which trade of the day', 'If the later ones lose, set a trade limit in the Risk center.', miniTable([['First', ord[0]], ['Second', ord[1]], ['Third', ord[2]], ['Fourth and later', ord[3]]].filter(x => x[1].length)))}</div>
+      ${sig.length ? `<section class="panel"><div class="ph"><h2>Trades to look at again</h2><span class="small soft">${sig.length}</span></div><div class="rows mt6">${sig.slice(0, 8).map(tradeRow).join('')}</div></section>` : ''}</div>`;
+  }]]);
+  if (on && on.key === 'disc' && on.list.length >= 5) trendLine(v.querySelector('#cDisc'), Calc.rolling(on.list, 5, t => !brokeRules(t)), 'Discipline');
+  if (on) bindRows(v, on.list);
 }
 
 // ===================== Execution score page =====================
 function renderScore(v) {
-  const list = Calc.inRange(state.mine, state.range, localISODate()), s = scoreOf(list), again = () => renderScore(v);
+  const today = localISODate(), list = Calc.inRange(state.mine, state.range, today), s = scoreOf(list), again = () => renderScore(v), old = Calc.periodBefore(state.mine, state.range, today), was = old.length >= 3 ? scoreOf(old) : null;
   const head = `<div class="pagehead"><div><h1>Execution score</h1><p>How well you carry out your trades. Profit and loss play no part.</p></div>${rangeSeg()}</div>`;
   if (!s) { v.innerHTML = head + (state.mine.length ? `<div class="noshot tall"><h2>No trades in ${rangeWord()}</h2><p>Choose a longer period.</p></div>` : empty('Your score starts with one trade', 'It measures risk, plan, emotion, journaling and watchlist use.', true)); bindRange(v, again); return; }
-  const t = Math.round(s.total), low = weakest(s), sorted = [...list].sort(byTime), ex = sorted.map(x => Calc.execution(x).total), roll = ex.length >= 5 ? ex.map((_, i) => i < 4 ? null : Math.round(Calc.mean(ex.slice(i - 4, i + 1)))).filter(x => x != null) : [], months = Calc.byMonth(list);
-  v.innerHTML = `${head}<div class="cols"><div class="stack"><section class="panel pb"><div class="bigscore"><b>${t}</b><span class="grade ${gradeOf(t)}">${gradeOf(t)}</span><p class="soft">from ${plural(list.length, 'trade')}</p></div>${Object.keys(Calc.WEIGHTS).map(k => `<div class="part"><div class="between"><h3>${PART[k][0]}</h3><span class="small muted">${Calc.WEIGHTS[k]}% of the score</span></div>${s.parts[k] == null ? '<p class="small soft">Not measured yet, so it is left out. Add a pair to your watchlist to start.</p>' : `<div class="bar mt6 ${s.parts[k] < 55 ? 'bad' : s.parts[k] < 70 ? 'low' : ''}"><i data-w="${s.parts[k]}"></i></div><p class="small soft mt6"><b class="ivory">${Math.round(s.parts[k])}.</b> ${s.parts[k] >= 85 ? 'Strong. Keep doing this.' : PART[k][1]}</p>`}</div>`).join('')}</section>
+  const t = Math.round(s.total), low = weakest(s), leaks = Calc.scoreLeaks(list), sorted = [...list].sort(byTime), ex = sorted.map(x => Calc.execution(x).total), roll = ex.length >= 5 ? ex.map((_, i) => i < 4 ? null : Math.round(Calc.mean(ex.slice(i - 4, i + 1)))).filter(x => x != null) : [], months = Calc.byMonth(list).reverse().slice(0, 12), K = Object.keys(Calc.WEIGHTS), d = was ? t - Math.round(was.total) : 0;
+  const strong = low.filter(k => s.parts[k] >= 85).reverse(), weak = low.filter(k => s.parts[k] < 85), lost = k => Math.round(Calc.WEIGHTS[k] * (100 - s.parts[k]) / Calc.sum(s.measured.map(x => Calc.WEIGHTS[x])));
+  const proof = k => (leaks[k] || []).slice(0, 2).map(x => `${esc(x.text)}: ${x.n} of ${plural(list.length, 'trade')}`).join('. ');
+  v.innerHTML = `${head}<div class="cols"><div class="stack"><section class="panel pb"><div class="bigscore"><b>${t}</b><span class="grade ${gradeOf(t)}">${gradeOf(t)}</span><p class="soft">from ${plural(list.length, 'trade')}${was ? `<br><span class="small">${d ? `${d > 0 ? 'Up' : 'Down'} ${Math.abs(d)} from` : 'Same as'} the ${RANGES.find(r => r[0] === state.range)[1]} before` : ''}${was ? '</span>' : ''}</p></div>${K.map(k => `<div class="part"><div class="between"><h3>${PART[k][0]}</h3><span class="small muted">${Calc.WEIGHTS[k]}% of the score</span></div>${s.parts[k] == null ? '<p class="small soft">Not measured yet, so it is left out. Add a pair to your watchlist to start.</p>' : `<div class="bar mt6 ${s.parts[k] < 55 ? 'bad' : s.parts[k] < 70 ? 'low' : ''}"><i data-w="${s.parts[k]}"></i></div><p class="small soft mt6"><b class="ivory">${Math.round(s.parts[k])}.</b> ${was && was.parts[k] != null ? `Was ${Math.round(was.parts[k])}. ` : ''}${proof(k) ? proof(k) + '.' : s.parts[k] >= 85 ? 'Strong. Keep doing this.' : PART[k][1]}</p>`}</div>`).join('')}</section>
     ${card('Over time', 'Average of your last 5 trades. Watchlist use is not included here.', roll.length ? '<div id="exT"></div>' : '<p class="muted">Needs 5 trades.</p>')}</div>
-    <div class="stack">${card('What to work on', '', `<ol class="todo">${low.filter(k => s.parts[k] < 85).slice(0, 3).map(k => `<li><b>${PART[k][0]}</b><br><span class="soft">${PART[k][1]}</span></li>`).join('') || '<li>Nothing is weak right now. Keep it steady.</li>'}</ol>`)}${card('By month', '', `<table class="st mini"><thead><tr><th scope="col">Month</th><th scope="col">Trades</th><th scope="col">Score</th></tr></thead><tbody>${months.slice().reverse().slice(0, 12).map(m => { const x = Math.round(scoreOf(m.trades).total); return `<tr><th scope="row">${new Date(m.key + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</th><td>${m.n}</td><td><b>${x}</b> <span class="grade ${gradeOf(x)}">${gradeOf(x)}</span></td></tr>`; }).join('')}</tbody></table>`)}
-    ${card('How it is worked out', '', '<p class="small soft">Each trade is scored on risk management, plan, emotional discipline and how completely it was journaled. Watchlist use is the share of trades whose pair was on your watchlist first. The five are then weighted. It is separate from your rank score, which uses rules followed and losses kept small.</p>')}</div></div>`;
+    <div class="stack">${card('What to work on', weak.length ? 'Biggest gain first.' : '', `<ol class="todo">${weak.sort((a, b) => lost(b) - lost(a)).slice(0, 3).map(k => `<li><b>${PART[k][0]}</b>${lost(k) ? `, costs you ${plural(lost(k), 'point')}` : ''}<br><span class="soft">${PART[k][1]}</span></li>`).join('') || '<li>Nothing is weak right now. Keep it steady.</li>'}</ol>`)}${card('What is strong', '', strong.length ? `<ul class="todo">${strong.map(k => `<li><b>${PART[k][0]}</b>, ${Math.round(s.parts[k])}</li>`).join('')}</ul>` : '<p class="muted">No part is at 85 yet. The one closest is ' + PART[low[low.length - 1]][0].toLowerCase() + `, at ${Math.round(s.parts[low[low.length - 1]])}.</p>`)}</div></div>
+    <div class="mt14">${card('By month', '', `<div class="scrollx"><table class="st"><thead><tr><th scope="col">Month</th><th scope="col">Trades</th>${[['Risk'], ['Plan'], ['Emotion'], ['Journal'], ['Watchlist']].map(x => `<th scope="col">${x}</th>`).join('')}<th scope="col">Score</th></tr></thead><tbody>${months.map(m => { const q = scoreOf(m.trades), x = Math.round(q.total); return `<tr><th scope="row">${new Date(m.key + '-01T00:00:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</th><td>${m.n}</td>${K.map(k => `<td class="${q.parts[k] != null && q.parts[k] < 55 ? 'flag' : ''}">${q.parts[k] == null ? '\u2013' : Math.round(q.parts[k])}</td>`).join('')}<td><b>${x}</b> <span class="grade ${gradeOf(x)}">${gradeOf(x)}</span></td></tr>`; }).join('')}</tbody></table></div>`)}</div>
+    <div class="mt14">${card('How it is worked out', '', '<p class="small soft" style="max-width:80ch">Each trade is scored on risk management, plan, emotional discipline and how completely it was journaled. Watchlist use is the share of trades whose pair was on your watchlist first. The five are then weighted. It is separate from your rank score, which uses rules followed and losses kept small.</p>')}</div>`;
   bindRange(v, again); paintBars(v); if (roll.length) trendLine(v.querySelector('#exT'), roll, 'Execution score', '');
 }
 const paintBars = v => v.querySelectorAll('[data-w]').forEach(e => { e.style.width = Math.max(0, Math.min(100, e.dataset.w)) + '%'; });
 
-// Patterns shown on the Intelligence pages
-function analyse(trades) {
-  // Sort oldest to newest
-  const sorted = [...trades].sort((a, b) =>
-    (a.trade_date + a.trade_time).localeCompare(b.trade_date + b.trade_time));
-
-  // ===== Sustainability / Risk-of-Ruin Score =====
-  const susTotal = trades.length;
-  const susWins = trades.filter(t => t.result === 'win').length;
-  const susWinRate = susWins / susTotal;
-  const pnls = sorted.map(t => Number(t.pnl_pct) || 0);
-  const meanPnl = pnls.reduce((a, b) => a + b, 0) / pnls.length;
-  const variance = pnls.reduce((a, b) => a + Math.pow(b - meanPnl, 2), 0) / pnls.length;
-  const stdev = Math.sqrt(variance);
-  const maxDD = Calc.curve(trades).maxDD;
-  const winSizes = sorted.filter(t => Number(t.pnl_pct) > 0).map(t => Number(t.pnl_pct));
-  const lossSizes = sorted.filter(t => Number(t.pnl_pct) < 0).map(t => Math.abs(Number(t.pnl_pct)));
-  const avgWin = winSizes.length ? winSizes.reduce((a, b) => a + b, 0) / winSizes.length : 0;
-  const avgLoss = lossSizes.length ? lossSizes.reduce((a, b) => a + b, 0) / lossSizes.length : 0;
-  const payoff = avgLoss > 0 ? avgWin / avgLoss : (avgWin > 0 ? 3 : 1);
-  const susDiscRate = trades.filter(t => !t.emotional).length / susTotal;
-  const expectancy = (susWinRate * avgWin) - ((1 - susWinRate) * avgLoss);
-
-  const pillarPayoff = Math.max(0, Math.min(100, Math.round((payoff / 2) * 100)));
-  const pillarDiscipline = Math.round(susDiscRate * 100);
-  const consistencyRaw = stdev === 0 ? 100 : Math.max(0, 100 - (stdev * 6));
-  const pillarConsistency = Math.round(Math.max(0, Math.min(100, consistencyRaw)));
-  const pillarDrawdown = Math.round(Math.max(0, Math.min(100, 100 - (maxDD * 2.5))));
-
-  const sustainScore = Math.round(
-    pillarPayoff * 0.3 + pillarDiscipline * 0.3 + pillarConsistency * 0.2 + pillarDrawdown * 0.2
-  );
-  const sustainMsg = sustainScore >= 75 ? 'Your approach can survive the long game. Keep doing what works.' : sustainScore >= 50 ? 'Promising. Strengthen your weakest bar to make it last.' : 'This approach can blow up over time. Start with the red bars.';
-
-  // Rolling 5-trade win rate
-  const winRateLabels = [];
-  const winRateData = [];
-  for (let i = 4; i < sorted.length; i++) {
-    const window = sorted.slice(i - 4, i + 1);
-    const wr = Math.round((window.filter(t => t.result === 'win').length / 5) * 100);
-    winRateLabels.push(`#${i + 1}`);
-    winRateData.push(wr);
-  }
-
-  // Discipline trend — rolling 5-trade discipline rate
-  const discLabels = [];
-  const discData = [];
-  for (let i = 4; i < sorted.length; i++) {
-    const window = sorted.slice(i - 4, i + 1);
-    const dr = Math.round((window.filter(t => !t.emotional).length / 5) * 100);
-    discLabels.push(`#${i + 1}`);
-    discData.push(dr);
-  }
-
-
-  // Day-of-week consistency heatmap
-  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const byDayOfWeek = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
-  trades.forEach(t => {
-    const d = new Date(t.trade_date + 'T00:00:00');
-    byDayOfWeek[d.getDay()].push(t);
-  });
-  const weekdayRows = [1, 2, 3, 4, 5, 6, 0].map(dow => {
-    const list = byDayOfWeek[dow], wins = list.filter(t => t.result === 'win').length;
-    return { name: dayNames[dow], trades: list.sort(byTime), winRate: list.length ? Math.round(wins / list.length * 100) : 0 };
-  }).filter((d, i) => i < 5 || d.trades.length);
-
-  const sessionStats = {};
-  trades.forEach(t => {
-    const session = sessionOfTrade(t);
-    if (!session) return;
-    if (!sessionStats[session]) sessionStats[session] = { wins: 0, total: 0 };
-    sessionStats[session].total++;
-    if (t.result === 'win') sessionStats[session].wins++;
-  });
-  const sessionRows = Object.entries(sessionStats)
-    .map(([name, s]) => ({ name, winRate: Math.round((s.wins / s.total) * 100), count: s.total }))
-    .sort((a, b) => b.winRate - a.winRate);
-
-  // Rule violation frequency
-  const violationCounts = {};
-  trades.forEach(t => {
-    (t.rule_violations || []).forEach(v => {
-      violationCounts[v] = (violationCounts[v] || 0) + 1;
-    });
-  });
-  const violationRows = Object.entries(violationCounts)
-    .map(([name, count]) => ({ name, count, pct: Math.round((count / trades.length) * 100) }))
-    .sort((a, b) => b.count - a.count);
-  const totalViolations = Object.values(violationCounts).reduce((a, b) => a + b, 0);
-
-  // ===== Emotion Analytics =====
-  // Detects emotional keywords from the Trade Story "feeling" field + the
-  // discipline flag, and correlates each emotion with win rate / avg P&L.
-  const EMOTION_MAP = [
-    { key: 'confident', label: 'Confident', words: ['confident', 'calm', 'sure', 'clear', 'patient', 'focused', 'disciplined'] },
-    { key: 'fomo', label: 'FOMO / Rushed', words: ['fomo', 'rush', 'rushed', 'chase', 'chasing', 'hurry', 'impatient', 'missed'] },
-    { key: 'anxious', label: 'Anxious / Fearful', words: ['anxious', 'nervous', 'fear', 'fearful', 'scared', 'worried', 'unsure', 'hesitant', 'doubt'] },
-    { key: 'greedy', label: 'Greedy', words: ['greedy', 'greed', 'overconfident', 'cocky', 'euphoric'] },
-    { key: 'revenge', label: 'Angry / Revenge', words: ['revenge', 'angry', 'frustrated', 'tilt', 'tilted', 'mad', 'emotional'] },
-    { key: 'bored', label: 'Bored / Forcing', words: ['bored', 'boredom', 'forced', 'forcing', 'nothing'] }
-  ];
-  const emotionStats = {};
-  trades.forEach(t => {
-    const feel = String(t.story_feeling || '').toLowerCase();
-    if (!feel) return;
-    EMOTION_MAP.forEach(em => {
-      if (em.words.some(w => feel.includes(w))) {
-        if (!emotionStats[em.key]) emotionStats[em.key] = { label: em.label, trades: 0, wins: 0, pnl: 0 };
-        emotionStats[em.key].trades++;
-        if (t.result === 'win') emotionStats[em.key].wins++;
-        emotionStats[em.key].pnl += Number(t.pnl_pct) || 0;
-      }
-    });
-  });
-  const emotionRows = Object.values(emotionStats)
-    .map(e => ({ ...e, winRate: Math.round((e.wins / e.trades) * 100), avgPnl: Math.round((e.pnl / e.trades) * 10) / 10 }))
-    .sort((a, b) => b.winRate - a.winRate);
-  const feelingsLogged = trades.filter(t => t.story_feeling).length;
-
-  // Disciplined vs emotional comparison (from the rules toggle)
-  const discT = trades.filter(t => !t.emotional);
-  const emoT = trades.filter(t => t.emotional);
-  const discWin = discT.length ? Math.round((discT.filter(t => t.result === 'win').length / discT.length) * 100) : null;
-  const emoWin = emoT.length ? Math.round((emoT.filter(t => t.result === 'win').length / emoT.length) * 100) : null;
-  const discAvg = discT.length ? Math.round((discT.reduce((a, t) => a + (Number(t.pnl_pct) || 0), 0) / discT.length) * 10) / 10 : null;
-  const emoAvg = emoT.length ? Math.round((emoT.reduce((a, t) => a + (Number(t.pnl_pct) || 0), 0) / emoT.length) * 10) / 10 : null;
-
-  // ===== Profit by Strategy =====
-  const stratGroups = {};
-  trades.forEach(t => {
-    const name = (t.strategy || 'Unspecified').trim() || 'Unspecified';
-    if (!stratGroups[name]) stratGroups[name] = { trades: 0, wins: 0, pnl: 0 };
-    stratGroups[name].trades++;
-    if (t.result === 'win') stratGroups[name].wins++;
-    stratGroups[name].pnl += Number(t.pnl_pct) || 0;
-  });
-  const stratRows = Object.entries(stratGroups)
-    .map(([name, s]) => ({
-      name,
-      trades: s.trades,
-      winRate: Math.round((s.wins / s.trades) * 100),
-      pnl: Math.round(s.pnl * 10) / 10,
-      avgPnl: Math.round((s.pnl / s.trades) * 10) / 10
-    }))
-    .sort((a, b) => b.pnl - a.pnl);
-  const maxAbsPnl = Math.max(1, ...stratRows.map(s => Math.abs(s.pnl)));
-
-  // ===== Hidden Edge Detector =====
-  // Finds conditions where the trader's win rate beats their baseline by a meaningful margin.
-  const baseWins = trades.filter(t => t.result === 'win').length;
-  const baseWinRate = trades.length ? (baseWins / trades.length) * 100 : 0;
-  const MIN_SAMPLE = 4;        // need at least this many trades in a bucket
-  const EDGE_MARGIN = 12;      // must beat baseline by at least this many points
-
-  const dayNamesEdge = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-  // Build candidate buckets across multiple dimensions
-  const buckets = {}; // key -> { label, dimension, trades: [] }
-  function addToBucket(key, label, dimension, t) {
-    if (!buckets[key]) buckets[key] = { label, dimension, wins: 0, total: 0 };
-    buckets[key].total++;
-    if (t.result === 'win') buckets[key].wins++;
-  }
-
-  trades.forEach(t => {
-    if (t.instrument) addToBucket('inst:' + t.instrument.toUpperCase(), `Trading ${t.instrument.toUpperCase()}`, 'Instrument', t);
-    if (t.strategy) addToBucket('strat:' + t.strategy.toUpperCase(), `${t.strategy} setups`, 'Strategy', t);
-    const ses = sessionOfTrade(t);
-    if (ses) addToBucket('sess:' + ses, ses + ' session', 'Session', t);
-    const d = new Date(t.trade_date + 'T00:00:00');
-    if (!isNaN(d)) { const dn = dayNamesEdge[d.getDay()]; addToBucket('day:' + dn, `On ${dn}s`, 'Day', t); }
-    // Risk:reward bracket
-    const m = String(t.risk_reward || '').match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/);
-    if (m) {
-      const ratio = parseFloat(m[2]) / parseFloat(m[1]);
-      if (ratio >= 2.5) addToBucket('rr:high', 'RR above 2.5', 'Risk:Reward', t);
-      else if (ratio >= 1.5) addToBucket('rr:mid', 'RR 1.5 to 2.5', 'Risk:Reward', t);
-    }
-    // Discipline
-    if (!t.emotional) addToBucket('disc:yes', 'When following your rules', 'Discipline', t);
-  });
-
-  const edges = Object.values(buckets)
-    .map(b => ({ ...b, winRate: Math.round((b.wins / b.total) * 100) }))
-    .filter(b => b.total >= MIN_SAMPLE && (b.winRate - baseWinRate) >= EDGE_MARGIN)
-    .sort((a, b) => b.winRate - a.winRate)
-    .slice(0, 6);
-
-  // Also find a "leak" — the condition where they perform worst
-  const leaks = Object.values(buckets)
-    .map(b => ({ ...b, winRate: Math.round((b.wins / b.total) * 100) }))
-    .filter(b => b.total >= MIN_SAMPLE && (baseWinRate - b.winRate) >= EDGE_MARGIN)
-    .sort((a, b) => a.winRate - b.winRate)
-    .slice(0, 3);
-
-
-  return { sustainScore, sustainMsg, pillarPayoff, pillarDiscipline, pillarConsistency, pillarDrawdown, expectancy, avgWin, avgLoss, maxDD, winRateData, discData, sessionRows, stratRows, maxAbsPnl, emotionRows, discWin, emoWin, discAvg, emoAvg, discN: discT.length, emoN: emoT.length, violationRows, totalViolations, baseWinRate, edges, leaks, weekdayRows };
-}
-
-// ===================== Position size =====================
 // ===================== Risk center =====================
 const RULE_FIELDS = [['risk_per_trade', 'Most to risk on one trade (%)', '1'], ['daily_loss', 'Stop for the day at (%)', '3'], ['weekly_loss', 'Stop for the week at (%)', '6'], ['max_drawdown', 'Deepest drawdown allowed (%)', '10'], ['max_open_risk', 'Most open risk at once (%)', '3'], ['max_trades', 'Most trades in a day', '3'], ['min_rr', 'Smallest risk:reward, 1 to', '2']];
 const big = x => Number(x).toLocaleString('en-US', { maximumFractionDigits: 8 });

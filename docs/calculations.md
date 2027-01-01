@@ -2,10 +2,8 @@
 
 All of these live in `js/calc.js` and are checked by `tests/calc.test.js` (`node --test tests/`).
 
-## What the app knows today
-Each trade stores one result: **the % change to the whole account** (`pnl_pct`), entered by the trader.
-It does not store entry, exit, stop, size, fees or risk taken. So these are **not shown**, because they would be guesses:
-average R-multiple, average risk per trade, gross against net P&L, fees, open exposure.
+## What the app knows
+Every trade has **the % change to the whole account** (`pnl_pct`), entered by the trader after fees. Prices, stop, target, size, planned risk, fees, times and feelings are optional. A number that needs something the trader did not fill in is left out, never guessed.
 
 | Number | Definition |
 |---|---|
@@ -26,9 +24,9 @@ average R-multiple, average risk per trade, gross against net P&L, fees, open ex
 ## Execution score (never uses profit or loss)
 | Part | Weight | How |
 |---|---|---|
-| Risk management | 25% | Starts at 100. No risk:reward written, or below 1:1: -20. Over leveraged: -40. Moved stop loss: -40. |
+| Risk management | 25% | Starts at 100. No risk:reward written, or below 1:1: -20. Over leveraged: -40. Moved stop loss: -40, otherwise "did not keep to the risk plan": -30. |
 | Trading plan | 25% | Rules followed: 100. Broken: 70 minus 25 per rule. Averaged with the setup checklist and exit rating when filled in; the rules answer counts twice. |
-| Emotional discipline | 20% | Starts at 100. Broke rules or got emotional: -35. Revenge trade: -35. Entered early: -15. A tense feeling written down: -15. Averaged with the patience rating when filled in. |
+| Emotional discipline | 20% | Starts at 100. Broke rules or got emotional: -35. Revenge trade: -35. Entered early: -15. A tense feeling written down, before or during: -15. Averaged with the patience rating when filled in. |
 | Journal completion | 15% | Share of 8 fields filled in: pair, setup, risk:reward, time, lesson, reason for entry, feeling, screenshot. |
 | Watchlist use | 15% | Share of trades whose pair was on the watchlist on or before that day, counted from the first watchlist entry. |
 
@@ -37,11 +35,6 @@ A single trade's grade uses the first four parts. A is 85 and up, B 70, C 55, D 
 
 ## Rank score (ranks and leaderboard)
 60% trades that followed the rules, 40% losses kept at 2% of the account or less. Needs 3 trades to be ranked.
-
-## Position size
-`risk in money = balance x risk %`, `units = risk in money / distance to the stop`, `lots = units / contract size`.
-Contract sizes: forex 100,000, gold 100 ounces, crypto and stocks 1. Prices must be quoted in the account currency,
-so pairs such as USD/JPY are not supported yet.
 
 ## Phase 2
 
@@ -60,3 +53,25 @@ so pairs such as USD/JPY are not supported yet.
 **Trades outside your rules** uses only recorded trades. A loss counts as too big when it is more than 1.1 times the limit per trade, to leave room for slippage and fees.
 
 **Archived trades** leave the journal list but still count in every statistic, the calendar and the rank. Otherwise losses could be hidden.
+
+## Phase 3
+
+**Average R** uses only trades where R can be worked out; the page says how many were left out. **Target captured** = the real R of a winning trade / its planned R, averaged.
+
+**How trades end** (prices only). Reached the target: 95% of the planned R or more. Stopped out: -0.9R to -1.1R. Lost more than planned: below -1.1R. Cut before the stop: -0.05R to -0.9R. About even: within 0.05R of zero.
+
+**True win rate range** is the 95% Wilson interval. 6 wins of 10 means somewhere from 31% to 83%.
+
+**Patterns.** For every pair, setup, session, weekday, direction, timeframe, planned risk:reward and some pairs of these with 5 trades or more: (average of the group - average of all trades) / (spread of all results / square root of the group's trades). Shown from 1 upward. "Holding up" needs 20 trades and 2.5 or more; everything else is called an early sign. Groups holding exactly the same trades are listed once.
+
+**After losses.** "Within an hour" counts from the exit of the losing trade, or from its entry when no exit time was logged. "Risk raised" means planned risk more than 1.25 times that of the loss before it.
+
+**Impulsive entries** are trades marked entered early, no clear setup or revenge, rated C, under 40% on the checklist, or entered feeling rushed, angry or bored.
+
+**Feelings** are matched by word, tense ones first, so "calm, then FOMO" counts as FOMO. Words the app does not know are counted and left out.
+
+**Sustainability** = 30% reward against risk (average win / average loss, full marks at 2), 30% rules followed, 20% steadiness (100 - 6 x standard deviation), 20% drawdown (100 - 2.5 x deepest drawdown).
+
+**Accounts** are compared in %, each from its own start. Dollar figures are shown only for all accounts together, because one starting balance is stored.
+
+**Execution score compared with the period before** needs 3 trades in that earlier period. "Costs you" = the part's weight x what it is short of 100.

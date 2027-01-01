@@ -30,16 +30,7 @@ const signed = n => (n > 0 ? '+' : '') + usd(n);
 const niceDate = (iso, opts) => new Date(iso + 'T00:00:00').toLocaleDateString('en-GB', opts || { day: 'numeric', month: 'short', year: 'numeric' });
 const gradeTag = t => { const q = Math.round(Calc.execution(t).total); return `<span class="grade ${gradeOf(q)}" title="${q} out of 100">${gradeOf(q)}</span>`; };
 
-// Which market session a trade fell in. Trade times are saved on the trader's own clock, so
-// convert to UTC first: 9 PM in Manila is the New York morning, not "off-hours".
-function sessionOfTrade(t) {
-  const time = String(t.trade_time || '').slice(0, 5);
-  if (!/^\d\d:\d\d$/.test(time) || time === '00:00') return null;
-  const d = new Date(`${t.trade_date}T${time}:00`);
-  if (isNaN(d)) return null;
-  const h = d.getUTCHours();
-  return h < 7 ? 'Asia' : h < 12 ? 'London' : h < 16 ? 'London and New York overlap' : h < 21 ? 'New York' : 'Sydney';
-}
+const sessionOfTrade = Calc.sessionOf;
 
 function computeBadges(trades, code) {
   const t = trades.filter(tr => tr.trader_code === code).sort(byTime);
@@ -196,7 +187,7 @@ const CANDLE_KEY = `<div class="key"><span><i class="kw"></i>Win</span><span><i 
 function lineChart(el, pts, o) {
   mountChart(el, W => {
     const H = W < 520 ? 230 : o.height || 300, R = o.money ? 68 : 50, T = 12, B = 24, ys = pts.map(p => p.y);
-    let lo = Math.min(0, ...ys), hi = Math.max(0, ...ys); const pad = (hi - lo || 1) * .08; if (hi > 0) hi += pad; if (lo < 0) lo -= pad; if (hi === lo) hi = 1;
+    let lo = Math.min(0, ...ys, ...(o.range || [])), hi = Math.max(0, ...ys, ...(o.range || [])); const pad = (hi - lo || 1) * .08; if (hi > 0) hi += pad; if (lo < 0) lo -= pad; if (hi === lo) hi = 1;
     const y = v => T + (hi - v) / (hi - lo) * (H - T - B), x = i => pts.length < 2 ? (W - R) / 2 : 3 + i * (W - R - 6) / (pts.length - 1);
     const d = pts.map((p, i) => `${i ? 'L' : 'M'}${r1(x(i))} ${r1(y(p.y))}`).join(''), last = pts.length - 1, marks = last < 1 ? [0] : W < 520 ? [0, last] : [0, Math.round(last / 2), last];
     el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(o.label)}">${niceTicks(lo, hi).map(v => `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#5a5346' : GRID}"/><text x="${W}" y="${y(v) + 4}" text-anchor="end" fill="${INK}" font-size="13">${o.money ? usd(v, 0) : (v < 0 ? '\u2212' : '') + Math.abs(v) + '%'}</text>`).join('')}<path d="${d}L${x(last)} ${y(0)}L${x(0)} ${y(0)}Z" fill="${o.color}" opacity=".13"/><path d="${d}" fill="none" stroke="${o.color}" stroke-width="2"/>${[...new Set(marks)].map(i => `<text x="${x(i)}" y="${H - 4}" text-anchor="${i === 0 ? 'start' : i === last ? 'end' : 'middle'}" fill="${INK}" font-size="13">${esc(pts[i].label)}</text>`).join('')}<line class="cur" y1="${T}" y2="${H - B}" stroke="#6d6759" visibility="hidden"/><rect class="cap" width="${W - R}" height="${H}" fill="transparent"/></svg><div class="tip" hidden></div>`;
@@ -211,7 +202,7 @@ function barChart(el, items, o) {
     const H = W < 520 ? 230 : o.height || 300, R = 50, T = 12, B = 24, list = o.keepAll ? items : items.slice(-Math.max(8, Math.floor((W - R) / 9)));
     let lo = Math.min(0, ...list.map(i => i.y)), hi = Math.max(0, ...list.map(i => i.y)); const pad = (hi - lo || 1) * .08; if (hi > 0) hi += pad; if (lo < 0) lo -= pad;
     const y = v => T + (hi - v) / (hi - lo) * (H - T - B), slot = Math.min(o.wide ? 120 : 44, (W - R) / list.length), bw = Math.max(4, slot * .66), x = i => i * slot + slot / 2, every = o.keepAll ? 1 : Math.ceil(list.length / (W < 520 ? 3 : 7));
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(o.label)}">${niceTicks(lo, hi).map(v => `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#5a5346' : GRID}"/><text x="${W}" y="${y(v) + 4}" text-anchor="end" fill="${INK}" font-size="13">${o.count ? v : (v < 0 ? '\u2212' : '') + Math.abs(v) + '%'}</text>`).join('')}${o.mark && o.mark > lo ? `<line x1="0" x2="${W - R}" y1="${y(o.mark)}" y2="${y(o.mark)}" stroke="#cda349" stroke-dasharray="4 4"/>` : ''}${list.map((b, i) => { const c = b.color || (b.y >= 0 ? UP : DOWN), h = Math.max(b.y ? 2 : 0, Math.abs(y(b.y) - y(0))); return `<rect x="${r1(x(i) - bw / 2)}" y="${r1(Math.min(y(b.y), y(0)))}" width="${r1(bw)}" height="${r1(h)}" fill="${c}"/>${i % every === 0 ? `<text x="${i === 0 && !o.keepAll ? 0 : r1(x(i))}" y="${H - 4}" text-anchor="${i === 0 && !o.keepAll ? 'start' : 'middle'}" fill="${INK}" font-size="13">${esc(b.label)}</text>` : ''}<rect class="hit" data-i="${i}" x="${r1(x(i) - slot / 2)}" width="${r1(slot)}" height="${H}" fill="transparent"/>`; }).join('')}</svg><div class="tip" hidden></div>`;
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(o.label)}">${niceTicks(lo, hi).filter(v => !o.count || v % 1 === 0).map(v => `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#5a5346' : GRID}"/><text x="${W}" y="${y(v) + 4}" text-anchor="end" fill="${INK}" font-size="13">${o.count ? v : (v < 0 ? '\u2212' : '') + Math.abs(v) + '%'}</text>`).join('')}${o.mark && o.mark > lo ? `<line x1="0" x2="${W - R}" y1="${y(o.mark)}" y2="${y(o.mark)}" stroke="#cda349" stroke-dasharray="4 4"/>` : ''}${list.map((b, i) => { const c = b.color || (b.y >= 0 ? UP : DOWN), h = Math.max(b.y ? 2 : 0, Math.abs(y(b.y) - y(0))); return `<rect x="${r1(x(i) - bw / 2)}" y="${r1(Math.min(y(b.y), y(0)))}" width="${r1(bw)}" height="${r1(h)}" fill="${c}"/>${i % every === 0 ? `<text x="${i === 0 && !o.keepAll ? 0 : r1(x(i))}" y="${H - 4}" text-anchor="${i === 0 && !o.keepAll ? 'start' : 'middle'}" fill="${INK}" font-size="13">${esc(b.label)}</text>` : ''}<rect class="hit" data-i="${i}" x="${r1(x(i) - slot / 2)}" width="${r1(slot)}" height="${H}" fill="transparent"/>`; }).join('')}</svg><div class="tip" hidden></div>`;
     const tip = el.querySelector('.tip');
     el.querySelectorAll('.hit').forEach(h => { const i = +h.dataset.i, b = list[i]; h.onpointerenter = () => { tip.hidden = false; tip.innerHTML = b.note; tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, x(i) - tip.offsetWidth / 2)) + 'px'; tip.style.top = Math.max(0, Math.min(y(b.y), y(0)) - tip.offsetHeight - 10) + 'px'; }; h.onpointerleave = () => { tip.hidden = true; }; if (b.day) { h.style.cursor = 'pointer'; h.onclick = () => openDay(b.day); } else h.style.cursor = 'default'; });
   });
@@ -367,7 +358,7 @@ async function renderDashboard() {
 
 function go(tab, sub) { if (tab !== 'log' || state.tab === 'log') state.edit = state.fromPos = null; state.tab = tab; if (sub) state.sub = sub; renderShell(); scrollTo(0, 0); }
 function logOut() {
-  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = state.rules = null; state.open = []; state.plans = {}; state.deskOk = false; planPatch = {}; state.edit = state.fromPos = state.jr = state.calc = null; state.watch = []; state.capital = 0;
+  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = state.rules = null; state.open = []; state.plans = {}; state.deskOk = false; planPatch = {}; state.edit = state.fromPos = state.jr = state.calc = state.an = null; state.acct = ''; state.watch = []; state.capital = 0;
   renderLogin();
 }
 

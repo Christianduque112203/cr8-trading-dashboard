@@ -60,7 +60,16 @@
 
   // ---- Execution score: how well a trade was carried out. It never looks at profit or loss. ----
   const WEIGHTS = { risk: 25, plan: 25, emotion: 20, journal: 15, watch: 15 };
-  const TENSE = ['fomo', 'rush', 'chas', 'hurry', 'impatient', 'anxious', 'nervous', 'fear', 'scared', 'worried', 'greed', 'revenge', 'angry', 'frustrat', 'tilt', 'mad', 'bored', 'forced', 'forcing'];
+// Words are matched from their start, so "made" is not "mad" and "unsure" is not "sure". Tense feelings are checked first.
+  const MOODS = [
+    { key: 'angry', label: 'Angry or frustrated', tense: true, re: /\b(revenge|angry|anger|frustrat|tilt|mad\b|annoyed|emotional)/ },
+    { key: 'fomo', label: 'FOMO or rushed', tense: true, re: /\b(fomo|rush|chas|hurry|impatient|missed|missing out)/ },
+    { key: 'nervous', label: 'Nervous or unsure', tense: true, re: /\b(anxious|anxiety|nervous|fear(ful)?\b|afraid|scared|worried|worry|unsure|hesita|doubt)/ },
+    { key: 'greedy', label: 'Greedy or overconfident', tense: true, re: /\b(greed|overconfiden|cocky|euphori)/ },
+    { key: 'bored', label: 'Bored or forcing it', tense: true, re: /\b(bored|boredom|forced|forcing)/ },
+    { key: 'tired', label: 'Tired', tense: false, re: /\b(tired|sleepy|exhausted|drained)/ },
+    { key: 'calm', label: 'Calm and focused', tense: false, re: /\b(calm|confident|sure\b|clear|patient|focus|disciplined|relaxed|neutral|relieved|happy|satisfied)/ }];
+  const moodOf = text => { const x = String(text || '').toLowerCase(); return x ? MOODS.find(m => m.re.test(x)) || null : null; };
   function rewardRatio(t) { const m = String(t.risk_reward || '').match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/); return m && +m[1] > 0 ? m[2] / m[1] : null; }
   const clamp = n => Math.max(0, Math.min(100, n));
   function journalCompletion(t) {
@@ -72,12 +81,12 @@
   function execution(t) {
     const v = t.rule_violations || [], rr = rewardRatio(t), rated = x => x != null && !isNaN(x);
     let risk = 100; if (rr == null) risk -= 20; else if (rr < 1) risk -= 20;
-    if (v.includes('Over leveraged')) risk -= 40; if (v.includes('Moved stop loss')) risk -= 40;
+    if (v.includes('Over leveraged')) risk -= 40; if (v.includes('Moved stop loss')) risk -= 40; else if (t.risk_kept === false) risk -= 30;
     // The yes/no answer counts double; the checklist and exit rating count once each, when filled in
     const base = brokeRules(t) ? clamp(70 - 25 * Math.max(1, v.length)) : 100;
     const planParts = [base, base]; if (rated(t.setup_score)) planParts.push(Number(t.setup_score)); if (rated(t.q_exit)) planParts.push(Number(t.q_exit));
     let emo = 100; if (t.emotional) emo -= 35; if (v.includes('Revenge trade')) emo -= 35; if (v.includes('Entered early')) emo -= 15;
-    const feel = String(t.story_feeling || '').toLowerCase(); if (TENSE.some(w => feel.includes(w))) emo -= 15;
+    if ([t.story_feeling, t.feel_during].some(x => (moodOf(x) || {}).tense)) emo -= 15;
     emo = clamp(emo); if (rated(t.q_patience)) emo = (emo + Number(t.q_patience)) / 2;
     const r = { risk: clamp(risk), plan: clamp(mean(planParts)), emotion: clamp(emo), journal: journalCompletion(t).score };
     r.total = (r.risk * 25 + r.plan * 25 + r.emotion * 20 + r.journal * 15) / 85;
@@ -133,6 +142,91 @@
     if (pos(s) && (e - s) * d <= 0) return { field: 'stop_loss', text: `A ${o.direction}'s stop loss goes ${side[0]} the entry.` };
     if (pos(p) && (p - e) * d <= 0) return { field: 'take_profit', text: `A ${o.direction}'s target goes ${side[1]} the entry.` };
     return null;
+  }
+
+  // ---- PHASE 3: what the trades have in common ----
+  const stamp = (d, t) => { const x = String(t || '').slice(0, 5); if (!d || !/^\d\d:\d\d$/.test(x) || x === '00:00') return null; const n = new Date(`${d}T${x}:00`).getTime(); return isNaN(n) ? null : n; };
+  const openedAt = t => stamp(t.trade_date, t.trade_time), closedAt = t => stamp(t.exit_date, t.exit_time);
+  // Trade times are on the trader's own clock. Sessions are fixed in UTC: 9 PM in Manila is the New York morning.
+  function sessionOf(t) { const n = openedAt(t); if (n == null) return null; const h = new Date(n).getUTCHours(); return h < 7 ? 'Asia' : h < 12 ? 'London' : h < 16 ? 'London and New York overlap' : h < 21 ? 'New York' : 'Sydney'; }
+
+  function rStats(trades) {
+    const r = trades.map(rMultiple).filter(Boolean).map(x => x.r), w = r.filter(x => x > 0), l = r.filter(x => x < 0);
+    return { n: r.length, avg: mean(r), total: r.length ? sum(r) : null, avgWin: mean(w), avgLoss: mean(l), best: r.length ? Math.max(...r) : null, worst: r.length ? Math.min(...r) : null, list: r };
+  }
+  // How each trade ended, next to its plan. Prices only, so fees don't blur it.
+  const ENDS = ['Reached the target', 'Closed before the target', 'Won, no target set', 'About even', 'Cut before the stop', 'Stopped out', 'Lost more than planned'];
+  function exitType(t) {
+    const x = rMultiple(t); if (!x || x.from !== 'prices') return null; const p = plannedR(t), r = x.r;
+    if (r < -1.1) return ENDS[6]; if (r <= -0.9) return ENDS[5]; if (r < -0.05) return ENDS[4]; if (r <= 0.05) return ENDS[3];
+    return p == null ? ENDS[2] : r >= p * 0.95 ? ENDS[0] : ENDS[1];
+  }
+  // Share of the planned reward that winning trades brought home
+  function captured(trades) { const l = trades.map(t => { const x = rMultiple(t), p = plannedR(t); return x && x.from === 'prices' && p && x.r > 0.05 ? x.r / p * 100 : null; }).filter(x => x != null); return { n: l.length, pct: mean(l) }; }
+
+  // Where the true win rate probably sits (Wilson interval, 95%). Few trades give a wide range.
+  function winRange(wins, n) {
+    if (!n) return null; const z = 1.96, p = wins / n, d = 1 + z * z / n, mid = p + z * z / (2 * n), half = z * Math.sqrt(p * (1 - p) / n + z * z / (4 * n * n));
+    return { low: clamp((mid - half) / d * 100), high: clamp((mid + half) / d * 100) };
+  }
+  const rolling = (trades, size, hit) => { const l = [...trades].sort(byTime); return l.length < size ? [] : l.slice(size - 1).map((_, i) => Math.round(l.slice(i, i + size).filter(hit).length / size * 100)); };
+
+  // Results by what came just before
+  function afterRun(trades) { const out = { win: [], one: [], more: [] }; let run = 0; [...trades].sort(byTime).forEach((t, i) => { if (i) out[run === 0 ? 'win' : run === 1 ? 'one' : 'more'].push(t); run = t.result === 'loss' ? run + 1 : 0; }); return out; }
+  // Opened within an hour of a losing trade closing (or of its entry, when no exit time was logged)
+  function quickAfterLoss(trades, minutes) {
+    const l = [...trades].sort(byTime);
+    return l.filter((t, i) => { const p = l[i - 1]; if (!p || p.result !== 'loss') return false; const a = openedAt(t), b = closedAt(p) == null ? openedAt(p) : closedAt(p); return a != null && b != null && a >= b && a - b <= (minutes || 60) * 6e4; });
+  }
+  function raisedRisk(trades) { const l = [...trades].sort(byTime); return l.filter((t, i) => { const p = l[i - 1]; return p && p.result === 'loss' && pos(t.risk_pct) && pos(p.risk_pct) && Number(t.risk_pct) > Number(p.risk_pct) * 1.25; }); }
+  function orderInDay(trades) { const out = [[], [], [], []]; Object.values(groupBy(trades, t => t.trade_date)).forEach(d => d.sort(byTime).forEach((t, i) => out[Math.min(3, i)].push(t))); return out; }
+  // Why an entry looks impulsive. Every reason is something the trader recorded.
+  function impulsive(t) {
+    const v = t.rule_violations || [], why = [], m = moodOf(t.story_feeling);
+    if (v.includes('Entered early')) why.push('entered early'); if (v.includes('No clear setup')) why.push('no clear setup'); if (v.includes('Revenge trade')) why.push('revenge trade');
+    if (t.setup_grade === 'C') why.push('C setup'); if (t.setup_score != null && Number(t.setup_score) < 40) why.push('checklist under 40%'); if (m && ['fomo', 'angry', 'bored'].includes(m.key)) why.push(m.label.toLowerCase());
+    return why;
+  }
+
+  // ---- Patterns. Compares the average result of each condition with all trades, and measures the gap against
+  // how much results usually jump around: gap / (spread / square root of trades). One lucky trade does not pass. ----
+  const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'], MIN_PATTERN = 5;
+  function patterns(trades) {
+    const n = trades.length, base = mean(trades.map(pnlOf)), spread = n > 1 ? Math.sqrt(sum(trades.map(t => (pnlOf(t) - base) ** 2)) / (n - 1)) : 0; if (n < MIN_PATTERN * 2 || !spread) return { edges: [], leaks: [], base };
+    const g = {}, add = (k, t) => { (g[k] = g[k] || []).push(t); }, up = x => String(x || '').trim().toUpperCase();
+    trades.forEach(t => {
+      const pair = up(t.instrument), set = String(t.strategy || '').trim(), ses = sessionOf(t), rr = rewardRatio(t), d = new Date(t.trade_date + 'T00:00:00');
+      if (pair) add(pair, t); if (set) add(set, t); if (ses) add(`${ses} session`, t); add(DAYS[d.getDay()] + 's', t);
+      if (pair && set) add(`${set} on ${pair}`, t); if (set && ses) add(`${set}, ${ses} session`, t); if (pair && t.direction) add(`${pair} ${t.direction}s`, t);
+      if (rr != null) add(rr >= 2.5 ? 'Planned 1:2.5 or more' : rr >= 1.5 ? 'Planned 1:1.5 to 1:2.5' : 'Planned under 1:1.5', t);
+      if (t.timeframe) add(`${t.timeframe} timeframe`, t); if (t.structure) add(`${t.structure} market`, t); if (t.setup_grade) add(`${t.setup_grade} setups`, t);
+      add(brokeRules(t) ? 'Breaking a rule' : 'Following your rules', t);
+    });
+    const seen = new Set(), all = Object.entries(g).filter(([, l]) => l.length >= MIN_PATTERN && l.length < n).map(([name, l]) => { const avg = mean(l.map(pnlOf)); return { name, trades: l, n: l.length, avg, winRate: l.filter(t => t.result === 'win').length / l.length * 100, z: (avg - base) / (spread / Math.sqrt(l.length)) }; })
+      .map(x => ({ ...x, solid: x.n >= 20 && Math.abs(x.z) >= 2.5 })).sort((a, b) => Math.abs(b.z) - Math.abs(a.z) || a.name.length - b.name.length)
+      .filter(x => { const k = x.trades.map(t => t.id == null ? t.trade_date + t.trade_time + pnlOf(t) : t.id).sort().join(); if (seen.has(k)) return false; seen.add(k); return true; });
+    return { base, edges: all.filter(x => x.avg > 0 && x.z >= 1).slice(0, 5), leaks: all.filter(x => x.avg < 0 && x.z <= -1).slice(0, 5) };
+  }
+
+  // Can this way of trading last? 30% reward against risk, 30% discipline, 20% steady results, 20% drawdown.
+  function sustain(trades) {
+    const s = stats(trades), p = trades.map(pnlOf), m = mean(p), sd = Math.sqrt(mean(p.map(x => (x - m) ** 2))), pay = s.avgLoss ? (s.avgWin || 0) / s.avgLoss : s.avgWin ? 3 : 1;
+    const parts = { payoff: Math.round(clamp(pay / 2 * 100)), discipline: Math.round(trades.filter(t => !t.emotional).length / trades.length * 100), consistency: Math.round(clamp(100 - sd * 6)), drawdown: Math.round(clamp(100 - curve(trades).maxDD * 2.5)) };
+    return { parts, score: Math.round(parts.payoff * .3 + parts.discipline * .3 + parts.consistency * .2 + parts.drawdown * .2) };
+  }
+  // The same length of time just before a period
+  function periodBefore(trades, range, today) {
+    if (!range || range === 'all') return []; const n = Number(range), d = new Date(today + 'T00:00:00'); d.setDate(d.getDate() - n); const to = isoOf(d); d.setDate(d.getDate() - (n - 1)); const from = isoOf(d);
+    return trades.filter(t => t.trade_date >= from && t.trade_date <= to);
+  }
+  // What pulled the execution score down, counted
+  function scoreLeaks(trades) {
+    const out = { risk: [], plan: [], emotion: [], journal: [] }, count = (k, text, f) => { const n = trades.filter(f).length; if (n) out[k].push({ text, n }); }, has = x => t => (t.rule_violations || []).includes(x);
+    count('risk', 'No risk:reward written', t => rewardRatio(t) == null); count('risk', 'Planned reward smaller than the risk', t => { const r = rewardRatio(t); return r != null && r < 1; }); count('risk', 'Moved the stop loss', has('Moved stop loss')); count('risk', 'Over leveraged', has('Over leveraged')); count('risk', 'Did not keep to the risk plan', t => t.risk_kept === false && !has('Moved stop loss')(t));
+    const v = {}; trades.forEach(t => (t.rule_violations || []).forEach(x => { v[x] = (v[x] || 0) + 1; })); Object.entries(v).forEach(([x, n]) => out.plan.push({ text: x, n })); count('plan', 'Broke a rule without naming it', t => t.emotional && !(t.rule_violations || []).length);
+    count('emotion', 'Revenge trade', has('Revenge trade')); count('emotion', 'Entered early', has('Entered early')); count('emotion', 'Felt tense before or during', t => [t.story_feeling, t.feel_during].some(x => (moodOf(x) || {}).tense)); count('emotion', 'Patience rated under 50', t => t.q_patience != null && Number(t.q_patience) < 50);
+    const m = {}; trades.forEach(t => journalCompletion(t).missing.forEach(x => { m[x] = (m[x] || 0) + 1; })); Object.entries(m).forEach(([x, n]) => out.journal.push({ text: `No ${x} filled in`, n }));
+    Object.values(out).forEach(l => l.sort((a, b) => b.n - a.n)); return out;
   }
 
   // ---- Instruments. Forex, gold and silver use the standard contract. Index and oil contracts differ
@@ -197,6 +291,6 @@
     return { net, lost, n, loss: level(lost, Number(plan.maxLoss)), count: !(plan.maxTrades > 0) ? null : n > plan.maxTrades ? 'over' : n === Number(plan.maxTrades) ? 'near' : 'ok' };
   }
 
-  const api = { RISK_LIMIT_PCT, MIN_RANKED_TRADES, WEIGHTS, pnlOf, round, byTime, sum, mean, brokeRules, compound, curve, stats, streaks, isoOf, inRange, groupBy, byDay, byMonth, rewardRatio, journalCompletion, execution, watchCompliance, executionScore, gradeOf, rankScore, rankFromCounts, plannedR, rMultiple, priceProblem, instrument, positionSize, riskState, ruleBreaks, weekStart, dayRisk };
+  const api = { RISK_LIMIT_PCT, MIN_RANKED_TRADES, WEIGHTS, pnlOf, round, byTime, sum, mean, brokeRules, compound, curve, stats, streaks, isoOf, inRange, groupBy, byDay, byMonth, rewardRatio, journalCompletion, execution, watchCompliance, executionScore, gradeOf, rankScore, rankFromCounts, plannedR, rMultiple, priceProblem, instrument, positionSize, riskState, ruleBreaks, weekStart, dayRisk, MOODS, ENDS, MIN_PATTERN, moodOf, sessionOf, rStats, exitType, captured, winRange, rolling, afterRun, quickAfterLoss, raisedRisk, orderInDay, impulsive, patterns, sustain, periodBefore, scoreLeaks };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);

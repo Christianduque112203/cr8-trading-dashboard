@@ -113,3 +113,38 @@ test('rule breaks are found on the right trades', () => {
   assert.deepEqual(b, ['day3', 'rr3', 'size1']); // down 2% then 2.98%, so only trade 3 came after the limit
   assert.deepEqual(C.ruleBreaks(l, { max_trades: 2 }).map(x => x.t.id), [3]);
 });
+
+// ---- Phase 3 ----
+const P = (r, x) => ({ trade_date: '2027-01-01', trade_time: '10:00', direction: 'long', entry_price: 100, stop_loss: 90, exit_price: 100 + r * 10, result: r > 0 ? 'win' : 'loss', pnl_pct: r, rule_violations: [], ...x });
+test('R statistics skip trades without prices', () => { const s = C.rStats([P(2), P(-1), P(3), T('2027-01-01', 5)]); assert.equal(s.n, 3); near(s.avg, 4 / 3); near(s.total, 4); near(s.avgWin, 2.5); near(s.avgLoss, -1); assert.equal(C.rStats([]).avg, null); });
+test('how a trade ended', () => {
+  const t = { take_profit: 130 }; // planned 3R
+  assert.deepEqual([3, 2.9, 1.5, 0, -0.5, -1, -1.4].map(r => C.ENDS.indexOf(C.exitType(P(r, t)))), [0, 0, 1, 3, 4, 5, 6]); assert.equal(C.exitType(P(2)), C.ENDS[2]); assert.equal(C.exitType({ pnl_pct: 1, risk_pct: 1 }), null);
+  const c = C.captured([P(3, t), P(1.5, t), P(-1, t)]); assert.equal(c.n, 2); near(c.pct, 75); // 100% and 50%
+});
+test('win rate range (Wilson): 6 of 10 is 31% to 83%', () => { const r = C.winRange(6, 10); near(r.low, 31.27, .01); near(r.high, 83.18, .01); const all = C.winRange(5, 5); near(all.low, 56.55, .01); near(all.high, 100, .01); assert.equal(C.winRange(0, 0), null); });
+test('feelings: whole words, tense ones first', () => {
+  const k = x => (C.moodOf(x) || {}).key; assert.equal(k('I made a clear plan'), 'calm'); assert.equal(k('unsure'), 'nervous'); assert.equal(k('Calm at first, then FOMO'), 'fomo'); assert.equal(k('so mad'), 'angry'); assert.equal(k('overconfident'), 'greedy'); assert.equal(k('fearless'), undefined); assert.equal(k(''), undefined);
+});
+test('a made-up word no longer costs points', () => { assert.equal(C.execution({ ...full, story_feeling: 'made a calm entry' }).emotion, 100); assert.equal(C.execution({ ...full, feel_during: 'nervous' }).emotion, 85); });
+test('breaking the risk plan costs 30, and is not charged twice with a moved stop', () => { assert.equal(C.execution({ ...full, risk_kept: false }).risk, 70); assert.equal(C.execution({ ...full, risk_kept: false, rule_violations: ['Moved stop loss'] }).risk, 60); assert.equal(C.execution({ ...full, risk_kept: true }).risk, 100); });
+const at = (time, pnl, x) => T('2027-01-04', pnl, { trade_time: time, id: time, ...x });
+test('after wins and losses', () => { const a = C.afterRun([at('09:00', 1), at('10:00', -1), at('11:00', -1), at('12:00', 1), at('13:00', 1)]); assert.deepEqual([a.win, a.one, a.more].map(l => l.map(t => t.id)), [['10:00', '13:00'], ['11:00'], ['12:00']]); });
+test('quick after a loss counts from the exit when there is one', () => {
+  const x = { exit_date: '2027-01-04', exit_time: '11:30' };
+  assert.deepEqual(C.quickAfterLoss([at('09:00', -1, x), at('12:00', 1)]).map(t => t.id), ['12:00']);  // 30 min after the exit
+  assert.deepEqual(C.quickAfterLoss([at('09:00', -1), at('12:00', 1)]), []);                          // 3 h after the entry
+  assert.deepEqual(C.quickAfterLoss([at('09:00', 1), at('09:10', 1)]), []);                           // after a win
+});
+test('risk raised after a loss', () => assert.deepEqual(C.raisedRisk([at('09:00', -1, { risk_pct: 1 }), at('10:00', 1, { risk_pct: 2 }), at('11:00', -1, { risk_pct: 1 }), at('12:00', -1, { risk_pct: 1.2 })]).map(t => t.id), ['10:00']));
+test('order within the day', () => assert.deepEqual(C.orderInDay([at('09:00', 1), at('10:00', 1), at('11:00', 1), at('12:00', 1), at('13:00', 1)]).map(l => l.length), [1, 1, 1, 2]));
+test('impulsive entries name their reasons', () => { assert.deepEqual(C.impulsive({ rule_violations: ['Entered early'], setup_grade: 'C', story_feeling: 'FOMO' }), ['entered early', 'C setup', 'fomo or rushed']); assert.deepEqual(C.impulsive({ rule_violations: ['Moved stop loss'], setup_score: 80 }), []); });
+test('patterns find a real gap and ignore an even one', () => {
+  const l = []; for (let i = 0; i < 24; i++) l.push(T('2027-01-0' + (4 + (i >> 1) % 4), i % 2 ? 1 : -1, { id: 'e' + i, instrument: 'EURUSD', strategy: 'A' })); for (let i = 0; i < 24; i++) l.push(T('2027-01-0' + (4 + i % 4), 2, { id: 'g' + i, instrument: 'GOLD', strategy: 'B' }));
+  const p = C.patterns(l); assert.equal(p.edges[0].name, 'B'); assert.equal(p.edges[0].solid, true); assert.equal(p.edges.filter(e => e.n === 24 && e.avg === 2).length, 1); // pair and setup hold the same trades, so only one is listed
+  assert.deepEqual(C.patterns(l.slice(0, 24)).edges, []); assert.deepEqual(C.patterns(l.slice(0, 6)).edges, []);
+});
+test('the period before', () => { const l = ['2026-12-19', '2026-12-20', '2026-12-26', '2026-12-27', '2027-01-02'].map(d => T(d, 1)); assert.deepEqual(C.periodBefore(l, '7', '2027-01-02').map(t => t.trade_date), ['2026-12-20', '2026-12-26']); assert.deepEqual(C.periodBefore(l, 'all', '2027-01-02'), []); });
+test('score leaks are counted', () => { const k = C.scoreLeaks([{ ...full, rule_violations: ['Revenge trade'], emotional: true, risk_reward: null }, { ...full, story_feeling: 'nervous' }]); assert.deepEqual(k.risk, [{ text: 'No risk:reward written', n: 1 }]); assert.deepEqual(k.plan, [{ text: 'Revenge trade', n: 1 }]); assert.equal(k.emotion.length, 2); });
+test('rolling share', () => assert.deepEqual(C.rolling([1, 1, -1, 1, -1, -1].map((p, i) => T('2027-01-0' + (i + 1), p)), 5, t => t.result === 'win'), [60, 40]));
+test('sessions are read in UTC', () => { const d = new Date('2027-01-04T00:00:00'), h = Math.round(13 - d.getTimezoneOffset() / 60) % 24; assert.equal(C.sessionOf(T('2027-01-04', 1, { trade_time: String((h + 24) % 24).padStart(2, '0') + ':00' })), 'London and New York overlap'); });

@@ -281,3 +281,7 @@ summary { cursor: pointer; padding: 14px 2px; color: var(--gray); list-style: no
 @media (min-width: 560px) { .gauges { grid-template-columns: 1fr 1fr; } }
 .alert { margin-bottom: 16px; } .stack .alert, .a-note .alert { margin-bottom: 0; } .tl.wrapc .c { white-space: normal; overflow: visible; grid-column: 2 / -1; line-height: 1.4; }
 @media (max-width: 559px) { #tdEdit span, #shareTrade span { display: none; } #tdEdit, #shareTrade { min-width: 44px; padding-left: 12px; padding-right: 12px; } }
+.multi { display: grid; grid-template-columns: 1fr; gap: 22px 28px; margin-top: 14px; } .pat { padding: 11px 0; border-top: 1px solid var(--line); } .pat:first-of-type { border-top: 0; } ul.todo { padding-left: 18px; gap: 6px; } .pagehead .picks { align-items: center; }
+@media (min-width: 760px) { .multi { grid-template-columns: 1fr 1fr; } }
+.mb12 + .pat, .cardnote + .pat { border-top: 0; padding-top: 0; }
+@media (max-width: 559px) { .st.mini th, .st.mini td { padding-left: 4px; padding-right: 4px; font-size: 14px; } .st.mini thead th { font-size: 12px; } .st.mini th:first-child { padding-left: 0; } .st.mini td:last-child, .st.mini th:last-child { padding-right: 0; } .pagehead .picks { width: 100%; } }
