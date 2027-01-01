@@ -75,3 +75,15 @@ A single trade's grade uses the first four parts. A is 85 and up, B 70, C 55, D 
 **Accounts** are compared in %, each from its own start. Dollar figures are shown only for all accounts together, because one starting balance is stored.
 
 **Execution score compared with the period before** needs 3 trades in that earlier period. "Costs you" = the part's weight x what it is short of 100.
+
+## Phases 4 to 6
+
+**Challenges** are worked out from the journal for one calendar month and need no sign-up. None uses profit or the number of trades taken as a goal.
+
+**Monthly report** uses the same formulas as the other pages, for one month. It compares with the month before when that month has 3 trades or more.
+
+**1-on-1 prep** uses the last 30 days, or every trade when there are fewer than 3 in that time. Each point is backed by counted trades and ordered by how often it happened and whether it cost money.
+
+**Prop firm tracker.** Balance = closed trades compounded from the start date. Daily loss = balance at the start of the day minus now. Maximum loss = starting balance (or highest balance, if trailing) minus now. All in % of the starting balance. Open trades and fees not included in the logged result are not seen.
+
+**Risk simulator.** 2,000 runs. Each trade is drawn at random from the student's own R results (20 or more needed), or is a win with the typed win rate. Account change per trade = R x risk %, compounded. A run stops when it reaches the target or breaks a loss rule. The band holds the middle 80% of runs. "If your real edge is a little lower" repeats it with every result reduced by one standard error of the average R.

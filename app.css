@@ -285,3 +285,11 @@ summary { cursor: pointer; padding: 14px 2px; color: var(--gray); list-style: no
 @media (min-width: 760px) { .multi { grid-template-columns: 1fr 1fr; } }
 .mb12 + .pat, .cardnote + .pat { border-top: 0; padding-top: 0; }
 @media (max-width: 559px) { .st.mini th, .st.mini td { padding-left: 4px; padding-right: 4px; font-size: 14px; } .st.mini thead th { font-size: 12px; } .st.mini th:first-child { padding-left: 0; } .st.mini td:last-child, .st.mini th:last-child { padding-right: 0; } .pagehead .picks { width: 100%; } }
+.printhead { display: none; } .m .grade { display: inline-grid; width: auto; color: inherit; } .m .grade.A { color: var(--obsidian); } .chal .num { white-space: nowrap; }
+.chal { display: grid; grid-template-columns: 24px 1fr auto; gap: 14px; align-items: center; padding: 13px 16px; } .chal .gold .ic.s { vertical-align: -3px; } .calnav select { width: auto; min-height: 40px; padding: 4px 8px; font-size: 14px; } .day.x { background: color-mix(in srgb, var(--gold) calc(8% + var(--i) * 34%), var(--graphite-2)); }
+.key .kfan { width: 14px; height: 10px; background: rgba(205,163,73,.3); } .key .kmid { width: 14px; height: 2px; background: #f4dc92; } .report .grade { font-size: 15px; vertical-align: 2px; }
+@media print {
+  .printhead { display: block !important; background: #080706; padding: 12px 16px; margin-bottom: 16px; } .printhead img { height: 44px; display: block; } .eq svg line { stroke: #d8d2c3; } .eq svg [fill="#12110f"] { fill: #fff; } .eq svg [fill="#f3eee1"] { fill: #17140e; } .eq svg [fill="#7fb58c"] { fill: #2f7a45; } .eq svg [stroke="#d27263"] { stroke: #a8402f; }
+  :root { --obsidian: #fff; --graphite: #fff; --graphite-2: #f4f1ea; --graphite-3: #e4dfd2; --line: #d8d2c3; --line-2: #c4bca9; --ivory: #17140e; --gray: #4a4438; --dim: #6a6353; --champagne: #7d6128; --gold: #a37d2b; --up: #2f7a45; --down: #a8402f; --flag: #a8402f; --shadow: none; color-scheme: light; }
+  @page { margin: 14mm; } body { background: #fff; } .rail, .top, .strip, .tabbar, .fab, .noprint, .saved, .tip { display: none !important; } .desk { display: block !important; padding: 0 !important; } .view { padding: 0 !important; max-width: none; } .panel { break-inside: avoid; } .eq text { fill: #4a4438; } * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

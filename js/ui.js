@@ -111,6 +111,7 @@ const ICONS = {
   moon: '<path d="M15.500 12.500A6.500 6.500 0 018 4.300 6.500 6.500 0 1015.500 12.500z"/>',
   brief: '<path d="M3 4h14v12H3zM6 8h5M6 11h8M14 7v2"/>', econ: '<path d="M3 5h14v12H3zM3 9h14M7 3v4M13 3v4M6.500 13h2M11 13h3"/>',
   tv: '<path d="M4 3v3M4 12v3M2.500 6h3v6h-3zM10 5v2M10 13v3M8.500 7h3v6h-3zM16 3v2M16 11v3M14.500 5h3v6h-3z"/>', perf: '<path d="M3 3v14h14M6 13l3-4 3 2 5-6"/>', risk: '<path d="M10 3l8 14H2zM10 8v4M10 14.500v.5"/>',
+  chal: '<path d="M5 17V3h10l-3 4 3 4H5"/>', report: '<path d="M4 2.500h12v15H4zM7 13v-3M10 13V7M13 13V9"/>', prop: '<path d="M3 17h14M4.500 17V8M8 17V8M12 17V8M15.500 17V8M2.500 8L10 3l7.500 5z"/>', sim: '<path d="M3 15c4 0 5-9 14-11M3 15c5 0 7-3 14-4M3 15c5 0 8 1 14 2"/>',
   rmc: '<path d="M10 2.500l6.500 2V10c0 4-3 6-6.500 7.500C6.500 16 3.500 14 3.500 10V4.500zM10 6.500v4M10 13v.5"/>', edit: '<path d="M4 13.500V16h2.500L16 6.500 13.500 4zM11.500 6l2.500 2.500"/>', box: '<path d="M3 4h14v4H3zM4.500 8v8h11V8M8 11h4"/>',
   strat: '<path d="M3 10h4l3-5 3 10 2-5h2"/>', behav: '<path d="M7 17v-3H5v-3l-1.500-1L5 7c0-3 2-4.500 5-4.500S16 5 16 8c0 2.500-1.500 4-2.500 5v4"/>', score: '<path d="M10 3a7 7 0 107 7M10 3v7l5-3"/>', news: '<path d="M3 8v4h3l8 4V4L6 8zM17 8v4"/>',
   settings: '<path d="M3 6h8M15 6h2M3 14h2M9 14h8M11 4h4v4h-4zM5 12h4v4H5z"/>', down: '<path d="M5 8l5 5 5-5"/>', skip: '<path d="M4 10h12"/>', link2: '<path d="M8 4h8v8M16 4L6 14"/>',
@@ -214,6 +215,17 @@ function monthHeat(el, trades) {
   el.innerHTML = `<div class="heat"><table><thead><tr><th scope="col">Year</th>${M.map(x => `<th scope="col">${x}</th>`).join('')}<th scope="col">Total</th></tr></thead><tbody>${years.map(y => `<tr><th scope="row">${y}</th>${M.map((_, i) => { const x = m[`${y}-${String(i + 1).padStart(2, '0')}`]; return x ? `<td style="--i:${r2(Math.abs(x.net) / top)}" class="${x.net >= 0 ? 'hw' : 'hl'}" title="${plural(x.n, 'trade')}"><b>${pct(r1(x.net))}</b></td>` : '<td></td>'; }).join('')}<td class="tot"><b class="${wl(Calc.compound(trades.filter(t => t.trade_date.startsWith(y)).map(pnlOf)))}">${pct(r1(Calc.compound(trades.filter(t => t.trade_date.startsWith(y)).map(pnlOf))))}</b></td></tr>`).join('')}</tbody></table></div>`;
 }
 
+// Spread of simulated outcomes: a band with its middle line
+function bandChart(el, pts, label) {
+  mountChart(el, W => {
+    const H = W < 520 ? 230 : 280, R = 54, T = 12, B = 24, all = pts.flatMap(p => [p.low, p.high]); let lo = Math.min(0, ...all), hi = Math.max(0, ...all); const pad = (hi - lo || 1) * .08; if (hi > 0) hi += pad; if (lo < 0) lo -= pad; if (hi === lo) hi = 1;
+    const y = v => r1(T + (hi - v) / (hi - lo) * (H - T - B)), last = pts.length - 1, x = i => r1(2 + i * (W - R - 4) / Math.max(1, last)), line = k => pts.map((p, i) => `${i ? 'L' : 'M'}${x(i)} ${y(p[k])}`).join('');
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${esc(label)}: middle ${pct(r1(pts[last].mid))}, 8 of 10 between ${pct(r1(pts[last].low))} and ${pct(r1(pts[last].high))}">${niceTicks(lo, hi).map(v => `<line x1="0" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#5a5346' : GRID}"/><text x="${W}" y="${y(v) + 4}" text-anchor="end" fill="${INK}" font-size="13">${v < 0 ? '\u2212' : ''}${Math.abs(v)}%</text>`).join('')}<path d="${line('high')}${pts.slice().reverse().map((p, i) => `L${x(last - i)} ${y(p.low)}`).join('')}Z" fill="#cda349" opacity=".2"/><path d="${line('mid')}" fill="none" stroke="#f4dc92" stroke-width="2"/><text x="2" y="${H - 5}" fill="${INK}" font-size="13">Start</text><text x="${W - R}" y="${H - 5}" text-anchor="end" fill="${INK}" font-size="13">${pts[last].trade} trades</text><line class="cur" y1="${T}" y2="${H - B}" stroke="#8d8676" visibility="hidden"/><rect class="cap" width="${W - R}" height="${H}" fill="transparent"/></svg><div class="tip" hidden></div>`;
+    const tip = el.querySelector('.tip'), cur = el.querySelector('.cur'), cap = el.querySelector('.cap'), show = e => { const b = el.getBoundingClientRect(), i = Math.max(0, Math.min(last, Math.round((e.clientX - b.left) / ((W - R) / Math.max(1, last))))), p = pts[i]; cur.setAttribute('visibility', 'visible'); cur.setAttribute('x1', x(i)); cur.setAttribute('x2', x(i)); tip.hidden = false; tip.innerHTML = `<b>After ${plural(p.trade, 'trade')}</b><br>Middle ${pct(r1(p.mid))}<br><span class="soft">${pct(r1(p.low))} to ${pct(r1(p.high))}</span>`; tip.style.left = Math.max(0, Math.min(W - tip.offsetWidth, x(i) - tip.offsetWidth / 2)) + 'px'; tip.style.top = '4px'; };
+    cap.onpointermove = show; cap.onpointerdown = show; cap.onpointerleave = () => { tip.hidden = true; cur.setAttribute('visibility', 'hidden'); };
+  });
+}
+
 // A 0 to 100% trend line
 function trendLine(el, values, label, unit) {
   const u = unit == null ? '%' : unit;
@@ -309,9 +321,9 @@ function renderTerms() {
 // ===================== Page frame =====================
 const GROUPS = [
   ['command', 'Command', [['today', 'Today'], ['brief', 'Daily briefing'], ['econ', 'Economic calendar']]],
-  ['execution', 'Execution', [['mine', 'Trade journal'], ['watch', 'Watchlist'], ['rmc', 'Risk center'], ['calc', 'Position calculator'], ['tv', 'Charts']]],
-  ['intelligence', 'Intelligence', [['perf', 'Performance'], ['risk', 'Risk analytics'], ['strat', 'Strategy'], ['behav', 'Behavior']]],
-  ['development', 'Development', [['progress', 'Progress'], ['score', 'Execution score'], ['board', 'Leaderboard']]],
+  ['execution', 'Execution', [['mine', 'Trade journal'], ['watch', 'Watchlist'], ['rmc', 'Risk center'], ['calc', 'Position calculator'], ['prop', 'Prop firm tracker'], ['tv', 'Charts']]],
+  ['intelligence', 'Intelligence', [['perf', 'Performance'], ['risk', 'Risk analytics'], ['strat', 'Strategy'], ['behav', 'Behavior'], ['sim', 'Risk simulator']]],
+  ['development', 'Development', [['progress', 'Progress'], ['score', 'Execution score'], ['chal', 'Challenges'], ['report', 'Monthly report'], ['board', 'Leaderboard']]],
   ['resources', 'Resources', [['market', 'Market overview'], ['news', 'Announcements']]],
   ['account', 'Account', [['profile', 'Profile'], ['settings', 'Settings']]]
 ];
@@ -358,7 +370,7 @@ async function renderDashboard() {
 
 function go(tab, sub) { if (tab !== 'log' || state.tab === 'log') state.edit = state.fromPos = null; state.tab = tab; if (sub) state.sub = sub; renderShell(); scrollTo(0, 0); }
 function logOut() {
-  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = state.rules = null; state.open = []; state.plans = {}; state.deskOk = false; planPatch = {}; state.edit = state.fromPos = state.jr = state.calc = state.an = null; state.acct = ''; state.watch = []; state.capital = 0;
+  clearLogin(); state.myId = state.currentCode = state.currentNick = null; state.tab = 'today'; state.mine = []; state.class = state.rules = null; state.open = []; state.plans = {}; state.deskOk = false; planPatch = {}; state.edit = state.fromPos = state.jr = state.calc = state.an = state.sim = state.rm = state.cm = null; state.acct = ''; state.watch = []; state.capital = 0;
   renderLogin();
 }
 

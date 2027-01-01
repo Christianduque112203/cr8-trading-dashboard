@@ -229,6 +229,76 @@
     Object.values(out).forEach(l => l.sort((a, b) => b.n - a.n)); return out;
   }
 
+  // ---- PHASE 4: challenges for one month. They reward care, never profit or trading more often. ----
+  const longestRun = (l, ok) => { let run = 0, top = 0; l.forEach(t => { run = ok(t) ? run + 1 : 0; top = Math.max(top, run); }); return top; };
+  function challenges(trades, plans, watch, month) {
+    const l = trades.filter(t => t.trade_date.slice(0, 7) === month).sort(byTime), P = Object.entries(plans || {}).filter(([d]) => d.slice(0, 7) === month).map(x => x[1]), day = w => w.created_at ? isoOf(new Date(w.created_at)) : '9999';
+    const quick = new Set(quickAfterLoss(l)), calmAfter = l.filter((t, i) => i && l[i - 1].result === 'loss' && openedAt(t) != null && !quick.has(t)).length;
+    const c = (key, name, text, have, goal) => ({ key, name, text, have: Math.min(have, goal), goal, done: have >= goal });
+    return [
+      c('plan', 'Plan first', 'Set a bias and a loss limit on 8 days. Days you chose not to trade count too.', P.filter(p => p.bias && Number(p.maxLoss) > 0).length, 8),
+      c('review', 'Close the day', 'Write a review on 8 days.', P.filter(p => String(p.review || '').trim()).length, 8),
+      c('clean', 'Clean run', 'Follow your rules on 8 trades in a row.', longestRun(l, t => !brokeRules(t)), 8),
+      c('stop', 'Respect the stop', '6 trades in a row with prices logged, and no loss past the stop.', longestRun(l.filter(t => (rMultiple(t) || {}).from === 'prices'), t => rMultiple(t).r >= -1.1), 6),
+      c('full', 'Nothing missing', 'Fill in every journal field on 5 trades.', l.filter(t => !journalCompletion(t).missing.length).length, 5),
+      c('watch', 'Waited for it', '5 trades on a pair that was on your watchlist first.', l.filter(t => (watch || []).some(w => norm(w.instrument) && norm(w.instrument) === norm(t.instrument) && day(w) <= t.trade_date)).length, 5),
+      c('calm', 'Cool head', 'After a loss, wait at least an hour before the next trade, 4 times.', calmAfter, 4)];
+  }
+
+  // ---- PHASE 5: what to talk about in a 1-on-1, strongest evidence first. Counts only what was recorded. ----
+  function talkingPoints(trades, limitPct) {
+    const l = [...trades].sort(byTime), n = l.length, out = [], add = (weight, title, why, ask, list) => out.push({ weight, title, why, ask, trades: list || [] }); if (!n) return out;
+    const share = x => `${x.length} of ${n}`, by = {}; l.forEach(t => (t.rule_violations || []).forEach(v => (by[v] = by[v] || []).push(t)));
+    Object.entries(by).filter(x => x[1].length >= 2).forEach(([v, x]) => add(30 + x.length / n * 60 + (mean(x.map(pnlOf)) < 0 ? 15 : 0), `Same rule broken again: ${v.toLowerCase()}`, `${share(x)} trades, averaging ${round(mean(x.map(pnlOf)), 2)}% each.`, 'What was happening just before you did it?', x));
+    const big = l.filter(t => -pnlOf(t) > (limitPct || RISK_LIMIT_PCT)); if (big.length) add(45 + big.length / n * 60, `Losses bigger than ${limitPct || RISK_LIMIT_PCT}%`, `${share(big)} trades. The worst was ${round(Math.min(...big.map(pnlOf)), 2)}%.`, 'How did you choose the size, and did the stop stay where you put it?', big);
+    const quick = quickAfterLoss(l); if (quick.length) add(50 + quick.length * 5, 'Trades right after a loss', `${quick.length} opened within an hour of a loss, averaging ${round(mean(quick.map(pnlOf)), 2)}%.`, 'What did you feel in that hour?', quick);
+    const late = l.filter(t => exitType(t) === ENDS[6]); if (late.length) add(40 + late.length * 5, 'Losses that went past the stop', `${late.length} trades lost more than 1.1R.`, 'Was the stop moved, or was it slippage?', late);
+    const early = l.filter(t => exitType(t) === ENDS[1]), hit = l.filter(t => exitType(t) === ENDS[0]); if (early.length >= 3 && early.length > hit.length * 2) add(35, 'Takes profit early', `${early.length} wins closed before the target, ${hit.length} reached it.`, 'What made you close it there?', early);
+    const s = streaks(l); if (s.currentLoss >= 3) add(70, `On a run of ${s.currentLoss} losses`, 'The latest trades are all losses.', 'Is it the market, the setup, or you? Would a smaller size help this week?', l.slice(-s.currentLoss));
+    patterns(l).leaks.slice(0, 1).forEach(x => add(25, `Weak spot: ${x.name}`, `${x.n} trades, averaging ${round(x.avg, 2)}%.${x.solid ? '' : ' An early sign only.'}`, 'Should this be off the plan for now?', x.trades));
+    const noStop = l.filter(t => !pos(t.stop_loss)), blank = l.filter(t => journalCompletion(t).missing.length >= 4); if (blank.length >= 2 && blank.length > n / 2) add(20, 'Thin journal entries', `${share(blank)} trades miss 4 or more fields.`, 'What makes it hard to fill in right after the trade?', blank); else if (noStop.length > n / 2 && n >= 3) add(15, 'No stop loss written down', `${share(noStop)} trades.`, 'Where was your stop on the last one?', noStop);
+    return out.sort((a, b) => b.weight - a.weight);
+  }
+  function strengths(trades) {
+    const l = [...trades].sort(byTime), n = l.length, out = []; if (!n) return out; const clean = l.filter(t => !brokeRules(t)).length, loss = l.filter(t => pnlOf(t) < 0), kept = loss.filter(t => -pnlOf(t) <= RISK_LIMIT_PCT).length, run = longestRun(l, t => !brokeRules(t));
+    if (n >= 3 && clean / n >= 0.8) out.push(`Followed the rules on ${clean} of ${n} trades.`); if (run >= 5) out.push(`${run} trades in a row by the rules.`); if (loss.length >= 3 && kept === loss.length) out.push(`Kept all ${loss.length} losses at ${RISK_LIMIT_PCT}% or less.`);
+    const full = l.filter(t => journalCompletion(t).missing.length <= 1).length; if (n >= 3 && full / n >= 0.7) out.push(`Detailed journal on ${full} of ${n} trades.`); patterns(l).edges.slice(0, 1).forEach(x => out.push(`Best at: ${x.name}, ${x.n} trades averaging +${round(x.avg, 2)}%.`)); return out;
+  }
+
+  // ---- PHASE 6: prop firm rules checked against recorded trades. % of the starting balance, closed trades only. ----
+  function propCheck(trades, o) {
+    const l = trades.filter(t => !o.start || t.trade_date >= o.start).sort(byTime), T = Number(o.target) || 0, D = Number(o.daily) || 0, M = Number(o.total) || 0, need = Number(o.minDays) || 0, e = 1e-9;
+    let f = 1, peak = 1, low = 0, worstDay = 0, day = null, open = 1, end = null; const days = new Set();
+    for (const t of l) {
+      if (t.trade_date !== day) { day = t.trade_date; open = f; } f *= 1 + Math.max(-100, pnlOf(t)) / 100; days.add(day); peak = Math.max(peak, f);
+      const dayLoss = (open - f) * 100, down = (o.trailing ? peak - f : 1 - f) * 100; worstDay = Math.max(worstDay, dayLoss); low = Math.max(low, down);
+      if (D && dayLoss >= D - e) { end = { status: 'failed', why: 'daily', t }; break; } if (M && down >= M - e) { end = { status: 'failed', why: 'total', t }; break; }
+      if (T && (f - 1) * 100 >= T - e && days.size >= need) { end = { status: 'passed', t }; break; }
+    }
+    const gain = (f - 1) * 100, last = l.length && l[l.length - 1].trade_date, today = o.today && last === o.today ? Math.max(0, (open - f) * 100) : 0, down = Math.max(0, (o.trailing ? peak - f : 1 - f) * 100);
+    return { n: l.length, days: days.size, gain, worstDay, worstDrop: low, usedToday: today, usedTotal: down, toTarget: T ? Math.max(0, T - gain) : null, leftToday: D ? Math.max(0, D - today) : null, leftTotal: M ? Math.max(0, M - down) : null, daysLeft: Math.max(0, need - days.size), ...(end || { status: 'running' }) };
+  }
+
+  // ---- Risk simulator. Draws trades at random, many times over, from real R results or from a win rate.
+  // The seed makes a run repeatable. It shows a spread of outcomes, not a forecast. ----
+  function random(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  function simulate(o) {
+    const rnd = random(o.seed || 1), runs = o.runs || 2000, N = o.trades, k = o.riskPct / 100, perDay = o.perDay || 2, draw = o.list && o.list.length ? () => o.list[Math.floor(rnd() * o.list.length)] : () => rnd() * 100 < o.winRate ? o.avgWin : -o.avgLoss;
+    const at = Array.from({ length: N + 1 }, () => new Float64Array(runs)), dd = [], streak = []; let hit = 0, bust = 0, lost = 0;
+    for (let i = 0; i < runs; i++) {
+      let f = 1, peak = 1, deep = 0, run = 0, top = 0, open = 1, state = 0; at[0][i] = 0;
+      for (let j = 1; j <= N; j++) {
+        if ((j - 1) % perDay === 0) open = f;
+        if (!state) { const r = draw(); f = Math.max(0, f * (1 + r * k)); peak = Math.max(peak, f); deep = Math.max(deep, (peak - f) / peak * 100); run = r < 0 ? run + 1 : 0; top = Math.max(top, run);
+          if ((o.total > 0 && (o.trailing ? peak - f : 1 - f) * 100 >= o.total - 1e-9) || (o.daily > 0 && (open - f) * 100 >= o.daily - 1e-9)) { state = 2; bust++; } else if (o.target > 0 && (f - 1) * 100 >= o.target - 1e-9) { state = 1; hit++; } }
+        at[j][i] = (f - 1) * 100;
+      }
+      if (f < 1) lost++; dd.push(deep); streak.push(top);
+    }
+    const q = (a, p) => { const s = Float64Array.from(a).sort(); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; }, every = Math.max(1, Math.ceil(N / 60)), steps = []; for (let j = 0; j <= N; j += every) steps.push(j); if (steps[steps.length - 1] !== N) steps.push(N);
+    return { bands: steps.map(j => ({ trade: j, low: q(at[j], .1), mid: q(at[j], .5), high: q(at[j], .9) })), hit: hit / runs * 100, bust: bust / runs * 100, open: (runs - hit - bust) / runs * 100, lost: lost / runs * 100, drawdown: q(dd, .5), badDrawdown: q(dd, .9), streak: q(streak, .5), badStreak: q(streak, .9), runs };
+  }
+
   // ---- Instruments. Forex, gold and silver use the standard contract. Index and oil contracts differ
   // by broker, so those are a starting point the trader has to check ("check: true"). ----
   const CCY = ['USD', 'EUR', 'GBP', 'JPY', 'CHF', 'AUD', 'NZD', 'CAD', 'SGD', 'HKD', 'CNH', 'SEK', 'NOK', 'DKK', 'PLN', 'HUF', 'CZK', 'MXN', 'ZAR', 'TRY', 'PHP', 'THB'];
@@ -291,6 +361,6 @@
     return { net, lost, n, loss: level(lost, Number(plan.maxLoss)), count: !(plan.maxTrades > 0) ? null : n > plan.maxTrades ? 'over' : n === Number(plan.maxTrades) ? 'near' : 'ok' };
   }
 
-  const api = { RISK_LIMIT_PCT, MIN_RANKED_TRADES, WEIGHTS, pnlOf, round, byTime, sum, mean, brokeRules, compound, curve, stats, streaks, isoOf, inRange, groupBy, byDay, byMonth, rewardRatio, journalCompletion, execution, watchCompliance, executionScore, gradeOf, rankScore, rankFromCounts, plannedR, rMultiple, priceProblem, instrument, positionSize, riskState, ruleBreaks, weekStart, dayRisk, MOODS, ENDS, MIN_PATTERN, moodOf, sessionOf, rStats, exitType, captured, winRange, rolling, afterRun, quickAfterLoss, raisedRisk, orderInDay, impulsive, patterns, sustain, periodBefore, scoreLeaks };
+  const api = { RISK_LIMIT_PCT, MIN_RANKED_TRADES, WEIGHTS, pnlOf, round, byTime, sum, mean, brokeRules, compound, curve, stats, streaks, isoOf, inRange, groupBy, byDay, byMonth, rewardRatio, journalCompletion, execution, watchCompliance, executionScore, gradeOf, rankScore, rankFromCounts, plannedR, rMultiple, priceProblem, instrument, positionSize, riskState, ruleBreaks, weekStart, dayRisk, MOODS, ENDS, MIN_PATTERN, moodOf, sessionOf, rStats, exitType, captured, winRange, rolling, afterRun, quickAfterLoss, raisedRisk, orderInDay, impulsive, patterns, sustain, periodBefore, scoreLeaks, longestRun, challenges, talkingPoints, strengths, propCheck, simulate };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Calc = api;
 })(typeof window !== 'undefined' ? window : globalThis);

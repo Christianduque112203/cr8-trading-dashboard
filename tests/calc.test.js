@@ -148,3 +148,34 @@ test('the period before', () => { const l = ['2026-12-19', '2026-12-20', '2026-1
 test('score leaks are counted', () => { const k = C.scoreLeaks([{ ...full, rule_violations: ['Revenge trade'], emotional: true, risk_reward: null }, { ...full, story_feeling: 'nervous' }]); assert.deepEqual(k.risk, [{ text: 'No risk:reward written', n: 1 }]); assert.deepEqual(k.plan, [{ text: 'Revenge trade', n: 1 }]); assert.equal(k.emotion.length, 2); });
 test('rolling share', () => assert.deepEqual(C.rolling([1, 1, -1, 1, -1, -1].map((p, i) => T('2027-01-0' + (i + 1), p)), 5, t => t.result === 'win'), [60, 40]));
 test('sessions are read in UTC', () => { const d = new Date('2027-01-04T00:00:00'), h = Math.round(13 - d.getTimezoneOffset() / 60) % 24; assert.equal(C.sessionOf(T('2027-01-04', 1, { trade_time: String((h + 24) % 24).padStart(2, '0') + ':00' })), 'London and New York overlap'); });
+
+// ---- Phases 4 to 6 ----
+test('challenges count this month only, and never profit', () => {
+  const l = [1, 2, 3, 4].map(i => T(`2027-01-0${i}`, i % 2 ? 1 : -1, { instrument: 'GOLD' })).concat(T('2026-12-31', 1)), plans = { '2027-01-01': { bias: 'Bullish', maxLoss: '2', review: 'ok' }, '2027-01-02': { bias: 'Bullish' }, '2026-12-30': { bias: 'x', maxLoss: '1' } };
+  const c = Object.fromEntries(C.challenges(l, plans, [{ instrument: 'gold', created_at: '2027-01-03T12:00:00Z' }], '2027-01').map(x => [x.key, x.have]));
+  assert.equal(c.clean, 4); assert.equal(c.plan, 1); assert.equal(c.review, 1); assert.equal(c.watch, 2); assert.equal(c.stop, 0); assert.equal(c.calm, 1); // one trade followed the loss on 2 Jan, a day later
+  assert.deepEqual(C.challenges(l.map(t => ({ ...t, pnl_pct: t.pnl_pct * 5 })), plans, [], '2027-01').map(x => x.have), C.challenges(l, plans, [], '2027-01').map(x => x.have));
+});
+test('talking points put a losing run first and carry their trades', () => {
+  const v = { rule_violations: ['Revenge trade'] }, l = [T('2027-01-01', 1), T('2027-01-02', -3, v), T('2027-01-03', -1, v), T('2027-01-04', -1)], p = C.talkingPoints(l);
+  assert.match(p[0].title, /revenge trade/); assert.equal(p[0].trades.length, 2); assert.ok(p.some(x => /run of 3 losses/.test(x.title) && x.trades.length === 3)); assert.ok(p.some(x => /bigger than 2%/.test(x.title) && /worst was -3%/.test(x.why))); assert.deepEqual(C.talkingPoints([]), []);
+});
+test('strengths need evidence', () => { assert.deepEqual(C.strengths([T('2027-01-01', 1)]), []); assert.ok(C.strengths([1, 2, 3, 4, 5].map(i => T('2027-01-0' + i, -1))).includes('Kept all 5 losses at 2% or less.')); });
+test('prop check: pass, daily fail, total fail, trailing', () => {
+  const r = { target: 5, daily: 5, total: 10 };
+  const a = C.propCheck([T('2027-01-01', 3), T('2027-01-02', 2)], r); assert.equal(a.status, 'passed'); near(a.gain, 5.06);              // 1.03 x 1.02
+  assert.equal(C.propCheck([T('2027-01-01', 3), T('2027-01-02', 2)], { ...r, minDays: 3 }).status, 'running');                            // target met, one day short
+  const b = C.propCheck([T('2027-01-01', -3), T('2027-01-01', -2.5, { trade_time: '12:00' }), T('2027-01-02', 9)], r); assert.equal(b.why, 'daily'); near(b.worstDay, 5.425); assert.equal(b.n, 3); // 1 - .97 x .975
+  const c = C.propCheck([1, 2, 3].map(i => T('2027-01-0' + i, -4)), r); assert.equal(c.why, 'total');                                      // 11.5% down after the third
+  const up = [T('2027-01-01', 4), T('2027-01-02', -4), T('2027-01-03', -4)]; assert.equal(C.propCheck(up, { total: 8 }).status, 'running'); assert.equal(C.propCheck(up, { total: 8, trailing: true }).why, 'total'); // 4.2% below start, 8.2% below the high
+  near(C.propCheck([T('2027-01-02', -2)], { daily: 5, today: '2027-01-02' }).leftToday, 3); near(C.propCheck([T('2027-01-01', -2)], { daily: 5, today: '2027-01-02' }).leftToday, 5);
+});
+test('simulator: certain results come out exactly', () => {
+  const w = C.simulate({ winRate: 100, avgWin: 1, avgLoss: 1, riskPct: 1, trades: 10, runs: 50 }); near(w.bands[w.bands.length - 1].mid, 10.4622, 1e-3); assert.equal(w.lost, 0); // 1.01^10
+  const b = C.simulate({ winRate: 0, avgWin: 1, avgLoss: 1, riskPct: 2, trades: 10, runs: 50, total: 5 }); assert.equal(b.bust, 100); assert.equal(b.streak, 3); // 5.9% down after 3
+  assert.equal(C.simulate({ winRate: 100, avgWin: 1, riskPct: 1, trades: 20, runs: 50, target: 5 }).hit, 100);
+});
+test('simulator: a fair coin matches the known answer', () => { // equal steps up and down: reach +5R before -10R with chance 10 / 15 = 67%
+  const s = C.simulate({ winRate: 50, avgWin: 1, avgLoss: 1, riskPct: .01, trades: 3000, runs: 3000, target: .05, total: .1, perDay: 3000, seed: 7 }); near(s.hit, 66.7, 3); near(s.hit + s.bust + s.open, 100);
+  assert.deepEqual(C.simulate({ list: [2, -1], riskPct: 1, trades: 30, runs: 100, seed: 3 }), C.simulate({ list: [2, -1], riskPct: 1, trades: 30, runs: 100, seed: 3 }));
+});
